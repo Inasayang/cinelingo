@@ -25,4 +25,5 @@ Thumbs.db
 .venv
 
 *.md
-!README.md
+!README.*.md
+!
