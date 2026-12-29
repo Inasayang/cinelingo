@@ -7,10 +7,85 @@ import type {
   OpenedMedia,
   RecentVideo,
   SubtitleOverlayMode,
+  ThemeMode,
   TranscriptSegment,
+  UiLocale,
 } from "../types";
 
+const THEME_STORAGE_KEY = "cinelingo_theme";
+const LOCALE_STORAGE_KEY = "cinelingo_locale";
+
+const LOCALE_HTML_LANG: Record<UiLocale, string> = {
+  zh: "zh-CN",
+  en: "en",
+  ja: "ja",
+};
+
+const LOCALE_TITLES: Record<UiLocale, string> = {
+  zh: "CineLingo · 本地 AI 视频语言学习",
+  en: "CineLingo · Local AI Video Language Learning",
+  ja: "CineLingo · ローカル AI 動画語学学習",
+};
+
+export function readInitialTheme(): ThemeMode {
+  if (typeof window === "undefined") return "dark";
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return "dark";
+}
+
+export function readInitialLocale(): UiLocale {
+  if (typeof window === "undefined") return "zh";
+  try {
+    const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    if (saved === "zh" || saved === "en" || saved === "ja") {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return "zh";
+}
+
+export function applyThemeToDom(theme: ThemeMode): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+  }
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+}
+
+export function applyLocaleToDom(locale: UiLocale): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = LOCALE_HTML_LANG[locale];
+    document.title = LOCALE_TITLES[locale];
+  }
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+}
+
 interface AppStoreState {
+  // Appearance & i18n
+  theme: ThemeMode;
+  locale: UiLocale;
+
   // Media & playback
   media: OpenedMedia | null;
   recentVideos: RecentVideo[];
@@ -66,6 +141,10 @@ interface AppStoreState {
   downloadProgress: Record<string, ModelDownloadProgressEvent>;
 
   // Actions
+  setTheme: (theme: ThemeMode) => void;
+  toggleTheme: () => void;
+  setLocale: (locale: UiLocale) => void;
+
   setMedia: (media: OpenedMedia | null) => void;
   setRecentVideos: (videos: RecentVideo[]) => void;
   setCurrentTime: (time: number) => void;
@@ -128,6 +207,9 @@ interface AppStoreState {
 }
 
 export const useAppStore = create<AppStoreState>((set) => ({
+  theme: readInitialTheme(),
+  locale: readInitialLocale(),
+
   media: null,
   recentVideos: [],
   currentTime: 0,
@@ -175,6 +257,23 @@ export const useAppStore = create<AppStoreState>((set) => ({
 
   modelsOverview: null,
   downloadProgress: {},
+
+  setTheme: (theme) => {
+    applyThemeToDom(theme);
+    set({ theme });
+  },
+
+  toggleTheme: () =>
+    set((s) => {
+      const next: ThemeMode = s.theme === "dark" ? "light" : "dark";
+      applyThemeToDom(next);
+      return { theme: next };
+    }),
+
+  setLocale: (locale) => {
+    applyLocaleToDom(locale);
+    set({ locale });
+  },
 
   setMedia: (media) =>
     set({

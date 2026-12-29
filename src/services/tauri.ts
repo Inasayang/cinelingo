@@ -20,13 +20,16 @@ import type {
   TranscriptSegment,
 } from "../types";
 
-export async function pickVideoFile(): Promise<string | null> {
+export async function pickVideoFile(texts?: {
+  title?: string;
+  filterName?: string;
+}): Promise<string | null> {
   const selected = await open({
     multiple: false,
-    title: "选择本地视频或音频文件",
+    title: texts?.title ?? "选择本地视频或音频文件",
     filters: [
       {
-        name: "视频与音频",
+        name: texts?.filterName ?? "视频与音频",
         extensions: ["mp4", "webm", "mov", "m4v", "m4a", "mp3", "wav", "ogg", "flac", "mkv"],
       },
     ],
@@ -34,16 +37,21 @@ export async function pickVideoFile(): Promise<string | null> {
   return typeof selected === "string" ? selected : null;
 }
 
-export async function pickLocalModelPath(isDirectory: boolean): Promise<string | null> {
+export async function pickLocalModelPath(
+  isDirectory: boolean,
+  texts?: { dirTitle?: string; fileTitle?: string; filterName?: string }
+): Promise<string | null> {
   const selected = await open({
     multiple: false,
     directory: isDirectory,
-    title: isDirectory ? "选择 SenseVoice 模型目录" : "选择本地模型文件 (.bin / .onnx)",
+    title: isDirectory
+      ? texts?.dirTitle ?? "选择 SenseVoice 模型目录"
+      : texts?.fileTitle ?? "选择本地模型文件 (.bin / .onnx)",
     filters: isDirectory
       ? undefined
       : [
           {
-            name: "模型文件",
+            name: texts?.filterName ?? "模型文件",
             extensions: ["bin", "gguf", "onnx"],
           },
         ],
@@ -51,19 +59,23 @@ export async function pickLocalModelPath(isDirectory: boolean): Promise<string |
   return typeof selected === "string" ? selected : null;
 }
 
-export async function pickModelsDirectory(defaultPath?: string): Promise<string | null> {
+export async function pickModelsDirectory(
+  defaultPath?: string,
+  title?: string
+): Promise<string | null> {
   const selected = await open({
     multiple: false,
     directory: true,
     defaultPath,
-    title: "选择模型安装目录",
+    title: title ?? "选择模型安装目录",
   });
   return typeof selected === "string" ? selected : null;
 }
 
 export async function pickExportSavePath(
   defaultName: string,
-  format: ExportFormat
+  format: ExportFormat,
+  texts?: { title?: string; filterName?: string }
 ): Promise<string | null> {
   const extMap: Record<ExportFormat, { name: string; ext: string }> = {
     srt: { name: "SRT 字幕", ext: "srt" },
@@ -74,9 +86,9 @@ export async function pickExportSavePath(
   const meta = extMap[format];
   const baseName = defaultName.replace(/\.[^.]+$/, "");
   const path = await save({
-    title: `导出为 ${meta.name}`,
+    title: texts?.title ?? `导出为 ${meta.name}`,
     defaultPath: `${baseName}.${meta.ext}`,
-    filters: [{ name: meta.name, extensions: [meta.ext] }],
+    filters: [{ name: texts?.filterName ?? meta.name, extensions: [meta.ext] }],
   });
   return path ?? null;
 }

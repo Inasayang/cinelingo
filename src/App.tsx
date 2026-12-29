@@ -6,16 +6,24 @@ import {
   FolderOpen,
   History,
   Keyboard,
+  Languages,
+  Moon,
+  Sun,
 } from "lucide-react";
 import { ShortcutsModal } from "./components/LearningTools/ShortcutsModal";
 import { ModelManagerModal } from "./components/ModelManager/ModelManagerModal";
 import { TranscriptPanel } from "./components/TranscriptPanel/TranscriptPanel";
 import { VideoPlayer } from "./components/VideoPlayer/VideoPlayer";
+import { UI_LOCALE_OPTIONS, useI18n, type UiLocale } from "./i18n";
 import { api, events, pickVideoFile } from "./services/tauri";
-import { useAppStore } from "./stores/appStore";
+import { applyLocaleToDom, applyThemeToDom, useAppStore } from "./stores/appStore";
 import { formatTime } from "./utils/time";
 
 export const App: React.FC = () => {
+  const { locale, setLocale, t } = useI18n();
+  const theme = useAppStore((s) => s.theme);
+  const toggleTheme = useAppStore((s) => s.toggleTheme);
+
   const media = useAppStore((s) => s.media);
   const recentVideos = useAppStore((s) => s.recentVideos);
   const modelsOverview = useAppStore((s) => s.modelsOverview);
@@ -89,11 +97,23 @@ export const App: React.FC = () => {
   );
 
   const handleOpenFileDialog = useCallback(async () => {
-    const selected = await pickVideoFile();
+    const selected = await pickVideoFile({
+      title: t("dialog.pickVideoTitle"),
+      filterName: t("dialog.pickVideoFilter"),
+    });
     if (selected) {
       await openVideoPath(selected);
     }
-  }, [openVideoPath]);
+  }, [openVideoPath, t]);
+
+  // Sync theme and locale to DOM on mount and whenever changed
+  useEffect(() => {
+    applyThemeToDom(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    applyLocaleToDom(locale);
+  }, [locale]);
 
   // Initial load + Tauri event subscriptions
   useEffect(() => {
@@ -208,24 +228,24 @@ export const App: React.FC = () => {
   ).length;
 
   return (
-    <div className="relative flex h-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+    <div className="relative flex h-screen flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       {/* Top Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-zinc-950 px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-4 dark:border-zinc-800/80 dark:bg-zinc-950">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex items-center gap-2">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm shadow-indigo-600/30">
               <AudioLines className="h-4 w-4" />
             </div>
-            <span className="text-sm font-semibold tracking-tight text-zinc-100">
-              CineLingo
+            <span className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+              {t("app.title")}
             </span>
           </div>
 
           {media && (
             <>
-              <span className="text-zinc-700">/</span>
+              <span className="text-zinc-300 dark:text-zinc-700">/</span>
               <span
-                className="max-w-md truncate text-xs font-medium text-zinc-300"
+                className="max-w-md truncate text-xs font-medium text-zinc-600 dark:text-zinc-300"
                 title={media.file_path}
               >
                 {media.file_name}
@@ -237,26 +257,26 @@ export const App: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             onClick={() => void handleOpenFileDialog()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-700 dark:hover:bg-zinc-800"
           >
-            <FolderOpen className="h-3.5 w-3.5 text-indigo-400" />
-            打开视频
+            <FolderOpen className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+            {t("app.openVideo")}
           </button>
 
           {/* Recent Videos Dropdown */}
           <div className="relative">
             <button
               onClick={() => setRecentOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-600 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-900 dark:hover:text-white"
             >
               <History className="h-3.5 w-3.5" />
-              最近学习
+              {t("app.recentStudy")}
             </button>
             {recentOpen && (
-              <div className="absolute right-0 z-40 mt-1.5 w-80 rounded-xl border border-zinc-800 bg-zinc-900 p-1.5 shadow-2xl">
+              <div className="absolute right-0 z-40 mt-1.5 w-80 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-2xl">
                 {recentVideos.length === 0 ? (
                   <div className="px-3 py-4 text-center text-xs text-zinc-500">
-                    暂无学习记录
+                    {t("app.noRecentVideos")}
                   </div>
                 ) : (
                   <div className="max-h-72 space-y-1 overflow-y-auto">
@@ -264,14 +284,14 @@ export const App: React.FC = () => {
                       <button
                         key={v.file_hash}
                         onClick={() => void openVideoPath(v.file_path)}
-                        className="flex w-full flex-col rounded-lg px-3 py-2 text-left transition hover:bg-zinc-800"
+                        className="flex w-full flex-col rounded-lg px-3 py-2 text-left transition hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       >
-                        <span className="truncate text-xs font-medium text-zinc-200">
+                        <span className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-200">
                           {v.file_name}
                         </span>
                         <span className="mt-0.5 text-[11px] text-zinc-500">
-                          进度 {formatTime(v.last_position_sec)}
-                          {v.cached_models.length > 0 ? " · 已缓存字幕" : ""}
+                          {t("app.progress", { time: formatTime(v.last_position_sec) })}
+                          {v.cached_models.length > 0 ? ` · ${t("app.cachedSubtitles")}` : ""}
                         </span>
                       </button>
                     ))}
@@ -285,23 +305,65 @@ export const App: React.FC = () => {
             onClick={() => setShowModelModal(true)}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
               downloadedAsrCount > 0
-                ? "border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700"
-                : "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                ? "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
+                : "border-amber-500/40 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
             }`}
           >
             <Cpu className="h-3.5 w-3.5" />
-            <span>模型管理</span>
+            <span>{t("app.modelManager")}</span>
             <span
               className={`h-2 w-2 rounded-full ${
-                downloadedAsrCount > 0 ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
+                downloadedAsrCount > 0
+                  ? "bg-emerald-500 dark:bg-emerald-400"
+                  : "bg-amber-500 dark:bg-amber-400 animate-pulse"
               }`}
             />
           </button>
 
+          {/* Compact UI Language Switcher */}
+          <div
+            title={t("app.languageSwitcherTitle")}
+            className="inline-flex h-[30px] items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-xs text-zinc-700 transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-700"
+          >
+            <Languages className="h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
+            <select
+              value={locale}
+              onChange={(e) => setLocale(e.target.value as UiLocale)}
+              title={t("app.languageSwitcherTitle")}
+              aria-label={t("app.languageSwitcherTitle")}
+              className="cursor-pointer bg-transparent text-xs font-medium text-zinc-700 outline-none dark:bg-zinc-900 dark:text-zinc-200"
+            >
+              {UI_LOCALE_OPTIONS.map((opt) => (
+                <option
+                  key={opt.value}
+                  value={opt.value}
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  {opt.shortLabel}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Theme Toggle (Light / Dark) */}
+          <button
+            onClick={toggleTheme}
+            title={theme === "dark" ? t("app.themeToLight") : t("app.themeToDark")}
+            aria-label={theme === "dark" ? t("app.themeToLight") : t("app.themeToDark")}
+            className="rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-900 dark:hover:text-white"
+          >
+            {theme === "dark" ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4 text-indigo-600" />
+            )}
+          </button>
+
           <button
             onClick={() => setShowShortcutsModal(true)}
-            title="快捷键说明"
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:border-zinc-700 hover:text-white"
+            title={t("app.shortcuts")}
+            aria-label={t("app.shortcuts")}
+            className="rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-900 dark:hover:text-white"
           >
             <Keyboard className="h-4 w-4" />
           </button>
@@ -326,9 +388,11 @@ export const App: React.FC = () => {
         {/* Resizable Splitter */}
         <div
           onMouseDown={() => setDraggingSplit(true)}
-          title="拖拽调整左右比例"
+          title={t("app.splitResizeTitle")}
           className={`w-1 shrink-0 cursor-col-resize transition ${
-            draggingSplit ? "bg-indigo-500" : "bg-zinc-800/90 hover:bg-indigo-500/70"
+            draggingSplit
+              ? "bg-indigo-500"
+              : "bg-zinc-200 hover:bg-indigo-500/70 dark:bg-zinc-800/90 dark:hover:bg-indigo-500/70"
           }`}
         />
 
@@ -342,10 +406,12 @@ export const App: React.FC = () => {
 
       {/* Drag & drop overlay */}
       {isDragOver && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-indigo-950/75 backdrop-blur-sm">
-          <div className="rounded-2xl border-2 border-dashed border-indigo-400 bg-zinc-900/90 px-10 py-8 text-center shadow-2xl">
-            <FolderOpen className="mx-auto mb-3 h-10 w-10 text-indigo-400" />
-            <div className="text-base font-semibold text-white">松开鼠标打开本地视频</div>
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-indigo-50/80 backdrop-blur-sm dark:bg-indigo-950/75">
+          <div className="rounded-2xl border-2 border-dashed border-indigo-500 bg-white/95 px-10 py-8 text-center shadow-2xl dark:border-indigo-400 dark:bg-zinc-900/90">
+            <FolderOpen className="mx-auto mb-3 h-10 w-10 text-indigo-600 dark:text-indigo-400" />
+            <div className="text-base font-semibold text-zinc-900 dark:text-white">
+              {t("app.dragOverlay")}
+            </div>
           </div>
         </div>
       )}

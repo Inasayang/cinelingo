@@ -1,3 +1,5 @@
+import type { UiLocale } from "../types";
+
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
   const total = Math.floor(seconds);
@@ -20,29 +22,75 @@ export function formatBytes(bytes: number): string {
   return `${val.toFixed(idx >= 2 ? 1 : 0)} ${units[idx]}`;
 }
 
-export function emotionEmoji(emotion?: string | null): string | null {
-  if (!emotion) return null;
-  const map: Record<string, string> = {
+const EMOTION_LABELS: Record<UiLocale, Record<string, string>> = {
+  zh: {
     HAPPY: "😊 开心",
     SAD: "😢 悲伤",
     ANGRY: "😠 愤怒",
     FEARFUL: "😨 紧张",
     DISGUSTED: "😒 厌恶",
     SURPRISED: "😲 惊讶",
-  };
+  },
+  en: {
+    HAPPY: "😊 Happy",
+    SAD: "😢 Sad",
+    ANGRY: "😠 Angry",
+    FEARFUL: "😨 Fearful",
+    DISGUSTED: "😒 Disgusted",
+    SURPRISED: "😲 Surprised",
+  },
+  ja: {
+    HAPPY: "😊 嬉しい",
+    SAD: "😢 悲しい",
+    ANGRY: "😠 怒り",
+    FEARFUL: "😨 不安",
+    DISGUSTED: "😒 嫌悪",
+    SURPRISED: "😲 驚き",
+  },
+};
+
+export function emotionEmoji(
+  emotion?: string | null,
+  locale: UiLocale = "zh"
+): string | null {
+  if (!emotion) return null;
+  const map = EMOTION_LABELS[locale] ?? EMOTION_LABELS.zh;
   return map[emotion] ?? emotion;
 }
 
-export function eventBadge(event?: string | null): string | null {
-  if (!event) return null;
-  const map: Record<string, string> = {
+const EVENT_LABELS: Record<UiLocale, Record<string, string>> = {
+  zh: {
     BGM: "🎵 BGM",
     Applause: "👏 掌声",
     Laughter: "😄 笑声",
     Cry: "😭 哭声",
     Breath: "💨 呼吸",
     Cough: "😷 咳嗽",
-  };
+  },
+  en: {
+    BGM: "🎵 BGM",
+    Applause: "👏 Applause",
+    Laughter: "😄 Laughter",
+    Cry: "😭 Cry",
+    Breath: "💨 Breath",
+    Cough: "😷 Cough",
+  },
+  ja: {
+    BGM: "🎵 BGM",
+    Applause: "👏 拍手",
+    Laughter: "😄 笑い声",
+    Cry: "😭 泣き声",
+    Breath: "💨 息遣い",
+    Cough: "😷 咳",
+  },
+};
+
+export function eventBadge(
+  event?: string | null,
+  locale: UiLocale = "zh"
+): string | null {
+  if (!event) return null;
+  const map = EVENT_LABELS[locale] ?? EVENT_LABELS.zh;
   return map[event] ?? event;
 }
 

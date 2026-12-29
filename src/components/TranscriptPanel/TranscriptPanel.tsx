@@ -24,31 +24,37 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import {
+  getEmotionLabel,
+  getEventLabel,
+  getGpuLoadPresets,
+  getLanguageOptions,
+  getLocalizedModelMeta,
+  getShortLanguageLabel,
+  localizeBackendStatus,
+  useI18n,
+} from "../../i18n";
 import { api, pickExportSavePath } from "../../services/tauri";
 import { useAppStore } from "../../stores/appStore";
-import {
-  GPU_LOAD_PRESETS,
-  LANGUAGE_OPTIONS,
-  type CachedTranscriptMeta,
-  type ExportFormat,
-  type TranscriptSegment,
+import type {
+  CachedTranscriptMeta,
+  ExportFormat,
+  TranscriptSegment,
 } from "../../types";
 import {
-  emotionEmoji,
-  eventBadge,
   findActiveSegmentIndex,
   formatBytes,
   formatTime,
 } from "../../utils/time";
 import {
   findCachedTranscript,
-  formatLanguageShortLabel,
   formatTranscriptTime,
   getModelCachedLanguages,
   resolveLanguageOnModelChange,
 } from "../../utils/transcript";
 
 export const TranscriptPanel: React.FC = () => {
+  const { locale, t } = useI18n();
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
   const programmaticScrollRef = useRef(false);
 
@@ -73,6 +79,7 @@ export const TranscriptPanel: React.FC = () => {
   const cacheRefreshToken = useAppStore((s) => s.cacheRefreshToken);
   const decodedAudio = useAppStore((s) => s.decodedAudio);
   const decodeTaskId = useAppStore((s) => s.decodeTaskId);
+  const decodeStage = useAppStore((s) => s.decodeStage);
   const decodeMessage = useAppStore((s) => s.decodeMessage);
   const decodeProgress = useAppStore((s) => s.decodeProgress);
   const decodeError = useAppStore((s) => s.decodeError);
@@ -123,22 +130,30 @@ export const TranscriptPanel: React.FC = () => {
     return map;
   }, [asrModels]);
 
+  const languageOptions = useMemo(() => getLanguageOptions(locale), [locale]);
+  const gpuLoadPresets = useMemo(() => getGpuLoadPresets(locale), [locale]);
+
   const asrModelsByCategory = useMemo(() => {
     const groups: { key: "small" | "medium" | "large"; label: string; items: typeof asrModels }[] = [
-      { key: "small", label: "轻量小模型（极速 · 低占用）", items: [] },
-      { key: "medium", label: "均衡中模型（速度与精度兼顾）", items: [] },
-      { key: "large", label: "高精度大模型（最高准确率）", items: [] },
+      { key: "small", label: t("transcript.catSmallGroup"), items: [] },
+      { key: "medium", label: t("transcript.catMediumGroup"), items: [] },
+      { key: "large", label: t("transcript.catLargeGroup"), items: [] },
     ];
     for (const m of asrModels) {
       const target = groups.find((g) => g.key === m.category);
       if (target) target.items.push(m);
     }
     return groups.filter((g) => g.items.length > 0);
-  }, [asrModels]);
+  }, [asrModels, t]);
 
   const selectedModel = useMemo(
     () => asrModels.find((m) => m.id === selectedModelId) ?? asrModels[0] ?? null,
     [asrModels, selectedModelId]
+  );
+
+  const selectedModelMeta = useMemo(
+    () => (selectedModel ? getLocalizedModelMeta(selectedModel, locale) : null),
+    [selectedModel, locale]
   );
 
   const activeSegIdx = useMemo(
@@ -173,7 +188,7 @@ export const TranscriptPanel: React.FC = () => {
   const isPaused = isRunning && asrStage === "paused";
   const isPausing = isRunning && asrStage === "pausing";
   const isDecoding = decodeTaskId !== null;
-  const hasCustomGpuLimit = !GPU_LOAD_PRESETS.some(
+  const hasCustomGpuLimit = !gpuLoadPresets.some(
     (preset) => preset.value === gpuLoadLimitPercent
   );
   const bookmarkedCount = useMemo(
@@ -415,37 +430,51 @@ export const TranscriptPanel: React.FC = () => {
   const handleExport = async (format: ExportFormat) => {
     setExportMenuOpen(false);
     if (!media || segments.length === 0) return;
-    const savePath = await pickExportSavePath(media.file_name, format);
+    const exportFormatLabelKey: Record<
+      ExportFormat,
+      "dialog.exportSrt" | "dialog.exportVtt" | "dialog.exportTxt" | "dialog.exportMd"
+    > = {
+      srt: "dialog.exportSrt",
+      vtt: "dialog.exportVtt",
+      txt: "dialog.exportTxt",
+      md: "dialog.exportMd",
+    };
+    const exportLabel = t(exportFormatLabelKey[format]);
+    const savePath = await pickExportSavePath(media.file_name, format, {
+      title: t("dialog.exportTitle", { format: exportLabel }),
+      filterName: exportLabel,
+    });
     if (!savePath) return;
     await api.exportTranscript(savePath, format, media.file_name, segments);
   };
 
   return (
-    <div className="flex h-full flex-col bg-zinc-950">
+    <div className="flex h-full flex-col bg-zinc-50 dark:bg-zinc-950">
       {/* 2-Step Decoupled Audio Decode & ASR Bar */}
-      <div className="border-b border-zinc-800/80 bg-zinc-900/60 p-3">
+      <div className="border-b border-zinc-200 bg-white/90 p-3 dark:border-zinc-800/80 dark:bg-zinc-900/60">
         {/* Step 1 Strip: Decoupled 16kHz Audio Decode Cache */}
-        <div className="mb-2.5 rounded-lg border border-zinc-800/90 bg-zinc-950/70 px-2.5 py-2">
+        <div className="mb-2.5 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-2 dark:border-zinc-800/90 dark:bg-zinc-950/70">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <span
                 className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tracking-tight ${
                   isDecoding
-                    ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40"
+                    ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500/30 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/40"
                     : decodedAudio
-                      ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                      : "bg-zinc-800 text-zinc-300"
+                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30"
+                      : "bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
                 }`}
               >
-                1. 音频解码
+                {t("transcript.step1Badge")}
               </span>
 
               {isDecoding ? (
-                <span className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs text-indigo-300">
+                <span className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs text-indigo-700 dark:text-indigo-300">
                   <span className="flex min-w-0 items-center gap-1.5 truncate">
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     <span className="truncate">
-                      {decodeMessage || "正在解码 16kHz 音频..."}
+                      {localizeBackendStatus(decodeMessage, decodeStage, locale) ||
+                        t("transcript.decodingDefault")}
                     </span>
                   </span>
                   <span className="shrink-0 font-mono text-[11px]">
@@ -454,18 +483,20 @@ export const TranscriptPanel: React.FC = () => {
                 </span>
               ) : decodedAudio ? (
                 <span
-                  className="inline-flex min-w-0 items-center gap-1 truncate rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300"
+                  className="inline-flex min-w-0 items-center gap-1 truncate rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"
                   title={decodedAudio.wav_path}
                 >
                   <Check className="h-3 w-3 shrink-0" />
                   <span className="truncate">
-                    已缓存 16kHz 音频 ({formatTime(decodedAudio.duration_sec)} ·{" "}
-                    {formatBytes(decodedAudio.file_size_bytes)})
+                    {t("transcript.cachedAudio", {
+                      duration: formatTime(decodedAudio.duration_sec),
+                      size: formatBytes(decodedAudio.file_size_bytes),
+                    })}
                   </span>
                 </span>
               ) : (
                 <span className="truncate text-[11px] text-zinc-500">
-                  未解码（点击右侧按钮先解码保存，或直接识别时自动保存）
+                  {t("transcript.notDecodedHint")}
                 </span>
               )}
             </div>
@@ -478,7 +509,7 @@ export const TranscriptPanel: React.FC = () => {
                   className="inline-flex items-center gap-1 rounded-md bg-red-600/90 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-500"
                 >
                   <Square className="h-3 w-3 fill-current" />
-                  停止解码
+                  {t("transcript.stopDecode")}
                 </button>
               ) : decodedAudio ? (
                 <>
@@ -486,8 +517,8 @@ export const TranscriptPanel: React.FC = () => {
                     type="button"
                     disabled={!media || isRunning}
                     onClick={() => void handleDecodeAudio(true)}
-                    title="重新解码并覆盖本地 16kHz 音频缓存"
-                    className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
+                    title={t("transcript.redecodeTitle")}
+                    className="rounded-md border border-zinc-200 bg-white p-1 text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                   </button>
@@ -495,8 +526,8 @@ export const TranscriptPanel: React.FC = () => {
                     type="button"
                     disabled={!media || isRunning}
                     onClick={() => void handleDeleteDecodedCache()}
-                    title="清除音频缓存"
-                    className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:border-red-500/40 hover:bg-red-950/40 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
+                    title={t("transcript.deleteAudioCacheTitle")}
+                    className="rounded-md border border-zinc-200 bg-white p-1 text-zinc-500 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -506,17 +537,17 @@ export const TranscriptPanel: React.FC = () => {
                   type="button"
                   disabled={!media || isRunning}
                   onClick={() => void handleDecodeAudio(false)}
-                  className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200 dark:hover:bg-indigo-500/25"
                 >
                   <FileAudio className="h-3.5 w-3.5" />
-                  解码音频
+                  {t("transcript.decodeAudio")}
                 </button>
               )}
             </div>
           </div>
 
           {isDecoding && (
-            <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
               <div
                 className="h-full rounded-full bg-indigo-500 transition-all duration-200"
                 style={{
@@ -527,7 +558,7 @@ export const TranscriptPanel: React.FC = () => {
           )}
 
           {!isDecoding && decodeError && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-red-500/30 bg-red-950/40 px-2.5 py-1.5 text-[11px] text-red-300">
+            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-500/30 dark:bg-red-950/40 dark:text-red-300">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="leading-relaxed">{decodeError}</span>
             </div>
@@ -539,13 +570,13 @@ export const TranscriptPanel: React.FC = () => {
           <span
             className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tracking-tight ${
               isPaused || isPausing
-                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
+                ? "bg-amber-50 text-amber-700 ring-1 ring-amber-500/30 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/40"
                 : isRunning
-                  ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40"
-                  : "bg-zinc-800 text-zinc-300"
+                  ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500/30 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/40"
+                  : "bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
             }`}
           >
-            2. 语音识别
+            {t("transcript.step2Badge")}
           </span>
 
           {/* Model selection: categorized by Small / Medium / Large */}
@@ -553,25 +584,36 @@ export const TranscriptPanel: React.FC = () => {
             value={selectedModelId}
             disabled={isRunning}
             onChange={(e) => handleModelChange(e.target.value)}
-            className="min-w-[200px] flex-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-100 outline-none transition focus:border-indigo-500 disabled:opacity-50"
-            title="选择本地语音识别模型（按小/中/大模型分类）"
+            className="min-w-[200px] flex-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-900 outline-none transition focus:border-indigo-500 disabled:opacity-50 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-100"
+            title={t("transcript.modelSelectTitle")}
           >
             {asrModelsByCategory.map((group) => (
-              <optgroup key={group.key} label={group.label}>
+              <optgroup
+                key={group.key}
+                label={group.label}
+                className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+              >
                 {group.items.map((m) => {
                   const cachedLangs = getModelCachedLanguages(cachedTranscripts, m.id);
+                  const localizedMeta = getLocalizedModelMeta(m, locale);
                   const prefix =
                     cachedLangs.length > 1
-                      ? `★ [已有${cachedLangs.length}份字幕] `
+                      ? t("transcript.modelOptionCachedMany", {
+                          count: cachedLangs.length,
+                        })
                       : cachedLangs.length === 1
-                        ? "★ [已有字幕] "
+                        ? t("transcript.modelOptionCachedOne")
                         : m.downloaded
                           ? "✓ "
                           : "↓ ";
                   return (
-                    <option key={m.id} value={m.id}>
+                    <option
+                      key={m.id}
+                      value={m.id}
+                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    >
                       {prefix}
-                      {m.name} ({m.size_label} · {m.short_lang_hint})
+                      {m.name} ({m.size_label} · {localizedMeta.short_lang_hint})
                     </option>
                   );
                 })}
@@ -584,17 +626,21 @@ export const TranscriptPanel: React.FC = () => {
             value={selectedLanguage}
             disabled={isRunning}
             onChange={(e) => handleLanguageChange(e.target.value)}
-            className="rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 outline-none transition focus:border-indigo-500 disabled:opacity-50"
-            title="识别语言"
+            className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-800 outline-none transition focus:border-indigo-500 disabled:opacity-50 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200"
+            title={t("transcript.langSelectTitle")}
           >
-            {LANGUAGE_OPTIONS.map((opt) => {
+            {languageOptions.map((opt) => {
               const hasForLang =
                 findCachedTranscript(cachedTranscripts, selectedModelId, opt.value) !==
                 null;
               return (
-                <option key={opt.value} value={opt.value}>
+                <option
+                  key={opt.value}
+                  value={opt.value}
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
                   {opt.label}
-                  {hasForLang ? " · 已有字幕" : ""}
+                  {hasForLang ? t("transcript.langOptionCachedSuffix") : ""}
                 </option>
               );
             })}
@@ -605,15 +651,11 @@ export const TranscriptPanel: React.FC = () => {
             type="button"
             disabled={isRunning}
             onClick={() => setUseGpu(!useGpu)}
-            title={
-              useGpu
-                ? "当前：GPU 优先加速（ONNX 引擎直连 DirectML 显卡，失败自动回退 CPU）"
-                : "当前：强制使用 CPU 推理"
-            }
+            title={useGpu ? t("transcript.gpuTitle") : t("transcript.cpuTitle")}
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
               useGpu
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/20"
-                : "border-zinc-700/80 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+                : "border-zinc-300 bg-white text-zinc-600 hover:text-zinc-900 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
             }`}
           >
             <Zap className="h-3.5 w-3.5" />
@@ -623,29 +665,31 @@ export const TranscriptPanel: React.FC = () => {
           {/* Dynamic GPU Load Limit selector (adjustable live mid-transcription) */}
           {useGpu && (
             <div
-              title="GPU 占空比负载上限（支持识别中途实时调整，通过分片间休眠降低平均 GPU 占用与发热）"
+              title={t("transcript.gpuLimitTitle")}
               className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
                 gpuLoadLimitPercent < 100
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                  : "border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-zinc-600"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200"
+                  : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-400 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600"
               }`}
             >
               <Gauge
                 className={`h-3.5 w-3.5 shrink-0 ${
-                  gpuLoadLimitPercent < 100 ? "text-emerald-400" : "text-zinc-400"
+                  gpuLoadLimitPercent < 100
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-zinc-500 dark:text-zinc-400"
                 }`}
               />
               <select
-                aria-label="GPU 负载上限"
+                aria-label={t("transcript.gpuLimitAria")}
                 value={gpuLoadLimitPercent}
                 onChange={(e) => void handleGpuLoadLimitChange(Number(e.target.value))}
                 className="cursor-pointer bg-transparent pr-0.5 text-xs font-medium text-inherit outline-none"
               >
-                {GPU_LOAD_PRESETS.map((preset) => (
+                {gpuLoadPresets.map((preset) => (
                   <option
                     key={preset.value}
                     value={preset.value}
-                    className="bg-zinc-900 text-zinc-100"
+                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
                   >
                     {preset.label}
                   </option>
@@ -653,9 +697,9 @@ export const TranscriptPanel: React.FC = () => {
                 {hasCustomGpuLimit && (
                   <option
                     value={gpuLoadLimitPercent}
-                    className="bg-zinc-900 text-zinc-100"
+                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
                   >
-                    {gpuLoadLimitPercent}% 自定义
+                    {t("transcript.gpuLimitCustom", { percent: gpuLoadLimitPercent })}
                   </option>
                 )}
               </select>
@@ -672,35 +716,35 @@ export const TranscriptPanel: React.FC = () => {
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
-                  继续
+                  {t("transcript.resume")}
                 </button>
               ) : isPausing ? (
                 <button
                   type="button"
                   disabled
-                  className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-300 opacity-80"
+                  className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-700 opacity-80 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
                 >
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  暂停中...
+                  {t("transcript.pausing")}
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => void handlePauseTranscribe()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-700 transition hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
                 >
                   <Pause className="h-3.5 w-3.5" />
-                  暂停
+                  {t("transcript.pause")}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => void handleCancelTranscribe()}
-                title="停止并取消当前识别任务"
+                title={t("transcript.stopTitle")}
                 className="inline-flex items-center gap-1 rounded-lg bg-red-600/90 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-red-500"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
-                停止
+                {t("transcript.stop")}
               </button>
             </div>
           ) : selectedModel && !selectedModel.downloaded && !hasCachedTranscript ? (
@@ -710,7 +754,7 @@ export const TranscriptPanel: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              去下载模型
+              {t("transcript.goDownloadModel")}
             </button>
           ) : hasCachedTranscript ? (
             <div className="flex items-center gap-1.5">
@@ -724,19 +768,19 @@ export const TranscriptPanel: React.FC = () => {
                   setConfirmAction("regenerate");
                 }}
                 disabled={!media || isDecoding}
-                title="使用当前模型与语言重新生成字幕"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                title={t("transcript.regenerateTitle")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-700 transition hover:border-amber-400 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200 dark:hover:border-amber-400/60 dark:hover:bg-amber-500/20"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                重新生成
+                {t("transcript.regenerate")}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmAction("delete")}
                 disabled={!media || isDecoding}
-                title="删除该字幕"
-                aria-label="删除该字幕"
-                className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-400 transition hover:border-red-500/40 hover:bg-red-950/40 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
+                title={t("transcript.deleteTranscriptTitle")}
+                aria-label={t("transcript.deleteTranscriptTitle")}
+                className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-500 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -749,40 +793,45 @@ export const TranscriptPanel: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              生成字幕
+              {t("transcript.generateTranscript")}
             </button>
           )}
         </div>
 
         {/* Selected model suitable-language & compute badge hint bar */}
-        {selectedModel && (
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 text-zinc-300">
-              <Languages className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-              <span className="text-zinc-400">适合语言：</span>
-              <span className="font-medium text-indigo-200">
-                {selectedModel.supported_languages}
+        {selectedModel && selectedModelMeta && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-1.5 text-[11px] dark:border-zinc-800/80 dark:bg-zinc-950/60">
+            <span className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
+              <Languages className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <span className="text-zinc-500 dark:text-zinc-400">
+                {t("transcript.suitableLanguages")}
+              </span>
+              <span className="font-medium text-indigo-700 dark:text-indigo-200">
+                {selectedModelMeta.supported_languages}
               </span>
             </span>
             <span className="inline-flex items-center gap-2 text-zinc-500">
-              <span className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[10px] text-emerald-300/90">
-                {selectedModel.gpu_support}
+              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:bg-zinc-800/90 dark:text-emerald-300/90">
+                {selectedModelMeta.gpu_support}
               </span>
-              <span>{selectedModel.recommended_for}</span>
+              <span>{selectedModelMeta.recommended_for}</span>
             </span>
           </div>
         )}
 
         {/* Quick-switch pills bar for all cached transcripts of this video */}
         {media && cachedTranscripts.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5 text-[11px]">
-            <span className="shrink-0 text-zinc-400">已生成字幕：</span>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-1.5 text-[11px] dark:border-zinc-800/80 dark:bg-zinc-950/60">
+            <span className="shrink-0 text-zinc-500 dark:text-zinc-400">
+              {t("transcript.cachedPillsLabel")}
+            </span>
             <div className="flex flex-wrap items-center gap-1.5">
               {cachedTranscripts.map((meta) => {
                 const isCurrent =
                   meta.model_id === selectedModelId &&
                   meta.language === selectedLanguage;
                 const modelName = modelNameById.get(meta.model_id) ?? meta.model_id;
+                const langShort = getShortLanguageLabel(meta.language, locale);
                 return (
                   <button
                     key={`${meta.model_id}::${meta.language}`}
@@ -791,24 +840,33 @@ export const TranscriptPanel: React.FC = () => {
                     onClick={() => handleSelectCachedPill(meta)}
                     title={
                       meta.created_at
-                        ? `切换到 ${modelName} (${formatLanguageShortLabel(meta.language)}) · 生成于 ${formatTranscriptTime(meta.created_at)}`
-                        : `切换到 ${modelName} (${formatLanguageShortLabel(meta.language)})`
+                        ? t("transcript.switchCachedPillTitleWithTime", {
+                            model: modelName,
+                            lang: langShort,
+                            time: formatTranscriptTime(meta.created_at),
+                          })
+                        : t("transcript.switchCachedPillTitle", {
+                            model: modelName,
+                            lang: langShort,
+                          })
                     }
                     className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
                       isCurrent
-                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/20"
-                        : "border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-500/20 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200 dark:ring-emerald-500/20"
+                        : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                     }`}
                   >
                     {isCurrent && (
-                      <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                      <Check className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
                     )}
                     <span>
-                      {modelName} · {formatLanguageShortLabel(meta.language)} ·{" "}
-                      {meta.segment_count}句
+                      {modelName} · {langShort} ·{" "}
+                      {t("transcript.cachedCountSuffix", {
+                        count: meta.segment_count,
+                      })}
                     </span>
                     {meta.bookmarked_count > 0 && (
-                      <span className="inline-flex items-center gap-0.5 text-amber-300">
+                      <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-300">
                         <Bookmark className="h-2.5 w-2.5 fill-current" />
                         <span>{meta.bookmarked_count}</span>
                       </span>
@@ -822,15 +880,22 @@ export const TranscriptPanel: React.FC = () => {
 
         {/* Inline confirmation banner for regenerate / delete */}
         {!isRunning && confirmAction === "regenerate" && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/35 dark:text-amber-200">
             <div className="flex min-w-0 flex-1 items-start gap-2">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="leading-relaxed">
-                确认使用「{selectedModel?.name ?? selectedModelId} ·{" "}
-                {formatLanguageShortLabel(selectedLanguage)}」重新生成字幕？将覆盖该组合当前缓存的{" "}
-                {segments.length} 句字幕
-                {bookmarkedCount > 0 ? `及 ${bookmarkedCount} 条收藏/笔记` : ""}
-                （不影响其他模型或语言版本）。
+                {bookmarkedCount > 0
+                  ? t("transcript.confirmRegenerateWithBookmarks", {
+                      model: selectedModel?.name ?? selectedModelId,
+                      lang: getShortLanguageLabel(selectedLanguage, locale),
+                      count: segments.length,
+                      bookmarks: bookmarkedCount,
+                    })
+                  : t("transcript.confirmRegenerate", {
+                      model: selectedModel?.name ?? selectedModelId,
+                      lang: getShortLanguageLabel(selectedLanguage, locale),
+                      count: segments.length,
+                    })}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -842,27 +907,28 @@ export const TranscriptPanel: React.FC = () => {
                 }}
                 className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-amber-500"
               >
-                确认重新生成
+                {t("transcript.confirmRegenerateBtn")}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmAction(null)}
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+                className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
               >
-                取消
+                {t("transcript.cancelBtn")}
               </button>
             </div>
           </div>
         )}
 
         {!isRunning && confirmAction === "delete" && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-200">
             <div className="flex min-w-0 flex-1 items-start gap-2">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
               <span className="leading-relaxed">
-                确认删除「{selectedModel?.name ?? selectedModelId} ·{" "}
-                {formatLanguageShortLabel(selectedLanguage)}」的本地字幕缓存？此操作不影响其他模型/语言的字幕及
-                16kHz 音频缓存。
+                {t("transcript.confirmDelete", {
+                  model: selectedModel?.name ?? selectedModelId,
+                  lang: getShortLanguageLabel(selectedLanguage, locale),
+                })}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -871,14 +937,14 @@ export const TranscriptPanel: React.FC = () => {
                 onClick={() => void handleDeleteCachedTranscript()}
                 className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-500"
               >
-                确认删除
+                {t("transcript.confirmDeleteBtn")}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmAction(null)}
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+                className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
               >
-                取消
+                {t("transcript.cancelBtn")}
               </button>
             </div>
           </div>
@@ -889,7 +955,9 @@ export const TranscriptPanel: React.FC = () => {
           <div className="mt-2.5">
             <div
               className={`mb-1 flex items-center justify-between gap-2 text-xs ${
-                isPaused || isPausing ? "text-amber-300" : "text-indigo-300"
+                isPaused || isPausing
+                  ? "text-amber-700 dark:text-amber-300"
+                  : "text-indigo-700 dark:text-indigo-300"
               }`}
             >
               <span className="flex min-w-0 items-center gap-1.5">
@@ -899,24 +967,29 @@ export const TranscriptPanel: React.FC = () => {
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 )}
                 <span className="truncate">
-                  {asrMessage || (isPaused ? "识别已暂停" : isPausing ? "正在暂停..." : "正在识别...")}
+                  {localizeBackendStatus(asrMessage, asrStage, locale) ||
+                    (isPaused
+                      ? t("transcript.statusPausedFallback")
+                      : isPausing
+                        ? t("transcript.statusPausingFallback")
+                        : t("transcript.statusRunningFallback"))}
                 </span>
                 {isPaused && (
-                  <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200/90 ring-1 ring-amber-500/30">
-                    已暂停，GPU 算力已释放
+                  <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200/90 dark:ring-amber-500/30">
+                    {t("transcript.pausedGpuReleased")}
                   </span>
                 )}
               </span>
               <span className="flex shrink-0 items-center gap-1.5">
                 {!isPaused && !isPausing && useGpu && gpuLoadLimitPercent < 100 && (
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-                    限流 {gpuLoadLimitPercent}%
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 ring-1 ring-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
+                    {t("transcript.throttleBadge", { percent: gpuLoadLimitPercent })}
                   </span>
                 )}
                 <span className="font-mono">{Math.round(asrProgress * 100)}%</span>
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
               <div
                 className={`h-full rounded-full transition-all duration-200 ${
                   isPaused || isPausing ? "bg-amber-500" : "bg-indigo-500"
@@ -928,13 +1001,13 @@ export const TranscriptPanel: React.FC = () => {
         )}
 
         {!isRunning && asrError && (
-          <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-950/40 px-3 py-2 text-xs text-red-300">
+          <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-950/40 dark:text-red-300">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="min-w-0 flex-1 space-y-1">
               <div className="leading-relaxed">{asrError}</div>
               {decodedAudio && (
-                <div className="text-[11px] font-medium text-emerald-300">
-                  ✓ 音频解码缓存已保存，切换模型或重试将直接跳过解码。
+                <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  {t("transcript.audioCachePreservedHint")}
                 </div>
               )}
             </div>
@@ -944,17 +1017,27 @@ export const TranscriptPanel: React.FC = () => {
         {!isRunning &&
           !asrError &&
           (hasCachedTranscript || (asrStage === "done" && segments.length > 0)) && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-200">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-200">
               <span className="truncate">
                 {fromCache
-                  ? `✓ 已加载「${selectedModel?.name ?? selectedModelId} · ${formatLanguageShortLabel(selectedLanguage)}」本地字幕 · 共 ${segments.length} 句${
+                  ? `${t("transcript.cachedLoaded", {
+                      model: selectedModel?.name ?? selectedModelId,
+                      lang: getShortLanguageLabel(selectedLanguage, locale),
+                      count: segments.length,
+                    })}${
                       currentCachedMeta?.created_at
-                        ? ` · 生成于 ${formatTranscriptTime(currentCachedMeta.created_at)}`
+                        ? t("transcript.cachedGeneratedAt", {
+                            time: formatTranscriptTime(currentCachedMeta.created_at),
+                          })
                         : ""
                     }`
-                  : `✓ 识别完成 · 共 ${segments.length} 句${
+                  : `${t("transcript.transcribeDone", {
+                      count: segments.length,
+                    })}${
                       lastElapsedSec !== null
-                        ? ` · 耗时 ${lastElapsedSec.toFixed(1)}s`
+                        ? t("transcript.elapsedSec", {
+                            sec: lastElapsedSec.toFixed(1),
+                          })
                         : ""
                     }`}
               </span>
@@ -963,20 +1046,20 @@ export const TranscriptPanel: React.FC = () => {
       </div>
 
       {/* Search, filter & export bar */}
-      <div className="flex items-center gap-2 border-b border-zinc-800/70 bg-zinc-950 px-3 py-2">
+      <div className="flex items-center gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800/70 dark:bg-zinc-950">
         <div className="relative flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索字幕或笔记..."
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-900/80 py-1 pr-7 pl-8 text-xs text-zinc-200 placeholder-zinc-500 outline-none focus:border-indigo-500"
+            placeholder={t("transcript.searchPlaceholder")}
+            className="w-full rounded-lg border border-zinc-300 bg-white py-1 pr-7 pl-8 text-xs text-zinc-900 placeholder-zinc-400 outline-none focus:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-200 dark:placeholder-zinc-500"
           />
           {searchQuery && (
             <button
               onClick={() => setSearchQuery("")}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -987,10 +1070,10 @@ export const TranscriptPanel: React.FC = () => {
           onClick={() => setBookmarkedOnly(!bookmarkedOnly)}
           className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
             bookmarkedOnly
-              ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
-              : "border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+              ? "bg-amber-100 text-amber-800 ring-1 ring-amber-400/60 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/40"
+              : "border border-zinc-300 bg-white text-zinc-600 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
           }`}
-          title="仅查看收藏句"
+          title={t("transcript.bookmarkedOnlyTitle")}
         >
           <Bookmark className="h-3.5 w-3.5" />
           <span>{bookmarkedCount}</span>
@@ -1001,25 +1084,25 @@ export const TranscriptPanel: React.FC = () => {
           <button
             onClick={() => setExportMenuOpen((v) => !v)}
             disabled={segments.length === 0}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-950 disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:text-white"
           >
             <Download className="h-3.5 w-3.5" />
-            导出
+            {t("transcript.exportBtn")}
           </button>
           {exportMenuOpen && (
-            <div className="absolute right-0 z-30 mt-1 w-36 rounded-xl border border-zinc-800 bg-zinc-900 p-1 shadow-xl">
+            <div className="absolute right-0 z-30 mt-1 min-w-[10.5rem] rounded-xl border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
               {(
                 [
-                  ["srt", "导出 SRT 字幕"],
-                  ["vtt", "导出 VTT 字幕"],
-                  ["txt", "导出纯文本 TXT"],
-                  ["md", "导出学习笔记 MD"],
+                  ["srt", t("transcript.exportSrt")],
+                  ["vtt", t("transcript.exportVtt")],
+                  ["txt", t("transcript.exportTxt")],
+                  ["md", t("transcript.exportMd")],
                 ] as [ExportFormat, string][]
               ).map(([fmt, label]) => (
                 <button
                   key={fmt}
                   onClick={() => void handleExport(fmt)}
-                  className="w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+                  className="w-full whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
                 >
                   {label}
                 </button>
@@ -1034,48 +1117,50 @@ export const TranscriptPanel: React.FC = () => {
         {filteredSegments.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
             {isLoadingCache && segments.length === 0 ? (
-              <div className="inline-flex items-center gap-2 text-sm font-medium text-zinc-300">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-                <span>正在加载缓存字幕...</span>
+              <div className="inline-flex items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
+                <span>{t("transcript.loadingCache")}</span>
               </div>
             ) : !media ? (
-              <div className="text-sm font-medium text-zinc-300">
-                请先在左侧打开一个本地视频
-              </div>
+              <>
+                <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                  {t("transcript.emptyNoMediaTitle")}
+                </div>
+                <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-500">
+                  {t("transcript.emptyNoMediaSub")}
+                </p>
+              </>
             ) : isPaused ? (
-              <div className="text-sm font-medium text-zinc-300">
-                识别已暂停，点击上方「继续」可从当前进度无缝恢复
+              <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                {t("transcript.emptyAsrPaused")}
               </div>
             ) : isRunning ? (
-              <div className="text-sm font-medium text-zinc-300">
-                正在解码并识别语音，识别结果将逐句实时显示...
+              <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                {asrStage === "starting"
+                  ? t("transcript.emptyAsrStarting")
+                  : t("transcript.emptyAsrRunning")}
               </div>
             ) : segments.length > 0 ? (
-              <div className="text-sm font-medium text-zinc-300">
-                没有匹配的字幕结果
+              <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                {t("transcript.emptyFilterNoMatch")}
               </div>
             ) : (
               <>
-                <div className="text-sm font-medium text-zinc-200">
-                  「{selectedModel?.name ?? selectedModelId} ·{" "}
-                  {formatLanguageShortLabel(selectedLanguage)}」尚未为当前视频生成字幕
+                <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                  {t("transcript.emptyUncachedTitle", {
+                    model: selectedModel?.name ?? selectedModelId,
+                    lang: getShortLanguageLabel(selectedLanguage, locale),
+                  })}
                 </div>
                 {cachedTranscripts.length > 0 ? (
-                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-zinc-400">
-                    当前视频已有 {cachedTranscripts.length}{" "}
-                    份其他模型/语言字幕，可点击上方胶囊直接切换查看，或为当前组合生成新字幕。
+                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    {t("transcript.emptyUncachedOtherHint", {
+                      count: cachedTranscripts.length,
+                    })}
                   </p>
                 ) : (
-                  <p className="mt-2 max-w-xs text-xs leading-relaxed text-zinc-500">
-                    支持{" "}
-                    <span className="text-zinc-300">
-                      SenseVoice-Small (极速 / 中英日韩粤)
-                    </span>{" "}
-                    与{" "}
-                    <span className="text-zinc-300">
-                      whisper-rs large-v3-turbo (高精度 / 词级定位)
-                    </span>
-                    ，识别结果按「模型 + 语言」独立缓存到本地 SQLite。
+                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-zinc-500">
+                    {t("transcript.emptyUncachedDefaultHint")}
                   </p>
                 )}
                 <div className="mt-4">
@@ -1086,7 +1171,7 @@ export const TranscriptPanel: React.FC = () => {
                       className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      去下载模型
+                      {t("transcript.goDownloadModel")}
                     </button>
                   ) : (
                     <button
@@ -1096,7 +1181,7 @@ export const TranscriptPanel: React.FC = () => {
                       className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      立即生成字幕
+                      {t("transcript.generateNow")}
                     </button>
                   )}
                 </div>
@@ -1126,8 +1211,8 @@ export const TranscriptPanel: React.FC = () => {
                 const isLooped = seg.segment_index === loopSentenceIndex;
                 const isEditing = editingIndex === seg.segment_index;
                 const isNoteOpen = noteOpenIndex === seg.segment_index;
-                const emo = emotionEmoji(seg.emotion);
-                const evt = eventBadge(seg.event);
+                const emo = getEmotionLabel(seg.emotion, locale);
+                const evt = getEventLabel(seg.event, locale);
 
                 return (
                   <div
@@ -1146,10 +1231,10 @@ export const TranscriptPanel: React.FC = () => {
                     <div
                       className={`group rounded-xl border p-3 transition ${
                         isActive
-                          ? "border-indigo-500/60 bg-indigo-500/12 shadow-sm shadow-indigo-500/10"
+                          ? "border-indigo-400 bg-indigo-50/90 shadow-sm shadow-indigo-500/10 dark:border-indigo-500/60 dark:bg-indigo-500/12"
                           : isLooped
-                            ? "border-amber-500/40 bg-amber-500/8"
-                            : "border-zinc-800/70 bg-zinc-900/45 hover:border-zinc-700 hover:bg-zinc-900/80"
+                            ? "border-amber-400/70 bg-amber-50/80 dark:border-amber-500/40 dark:bg-amber-500/8"
+                            : "border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/90 dark:border-zinc-800/70 dark:bg-zinc-900/45 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/80"
                       }`}
                     >
                       {/* Header row: timestamp + badges + actions */}
@@ -1159,25 +1244,25 @@ export const TranscriptPanel: React.FC = () => {
                             onClick={() => requestSeek(seg.start)}
                             className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums transition ${
                               isActive
-                                ? "bg-indigo-500 text-white"
-                                : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100"
+                                ? "bg-indigo-600 text-white dark:bg-indigo-500"
+                                : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
                             }`}
                           >
                             {formatTime(seg.start)}
                           </button>
 
                           {seg.language && (
-                            <span className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[10px] uppercase text-zinc-400">
+                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] uppercase text-zinc-600 dark:bg-zinc-800/90 dark:text-zinc-400">
                               {seg.language}
                             </span>
                           )}
                           {emo && (
-                            <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
+                            <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
                               {emo}
                             </span>
                           )}
                           {evt && (
-                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                            <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
                               {evt}
                             </span>
                           )}
@@ -1186,8 +1271,8 @@ export const TranscriptPanel: React.FC = () => {
                         <div className="flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100">
                           <button
                             onClick={() => requestSeek(seg.start)}
-                            title="跳转到此句播放"
-                            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                            title={t("transcript.playSentence")}
+                            className="rounded p-1 text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
                           >
                             <Play className="h-3.5 w-3.5" />
                           </button>
@@ -1200,11 +1285,15 @@ export const TranscriptPanel: React.FC = () => {
                                 requestSeek(seg.start);
                               }
                             }}
-                            title={isLooped ? "取消单句循环" : "单句循环此句"}
+                            title={
+                              isLooped
+                                ? t("transcript.stopLoopSentence")
+                                : t("transcript.loopSentence")
+                            }
                             className={`rounded p-1 transition ${
                               isLooped
-                                ? "bg-indigo-500/25 text-indigo-300"
-                                : "text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                                ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-300"
+                                : "text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
                             }`}
                           >
                             <Repeat className="h-3.5 w-3.5" />
@@ -1213,11 +1302,15 @@ export const TranscriptPanel: React.FC = () => {
                             onClick={() =>
                               void persistSegmentUpdate(seg, { bookmarked: !seg.bookmarked })
                             }
-                            title={seg.bookmarked ? "取消收藏" : "收藏难句"}
+                            title={
+                              seg.bookmarked
+                                ? t("transcript.bookmarkRemove")
+                                : t("transcript.bookmarkAdd")
+                            }
                             className={`rounded p-1 transition ${
                               seg.bookmarked
-                                ? "text-amber-400"
-                                : "text-zinc-400 hover:bg-zinc-800 hover:text-amber-300"
+                                ? "text-amber-500 dark:text-amber-400"
+                                : "text-zinc-500 hover:bg-zinc-200/80 hover:text-amber-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-amber-300"
                             }`}
                           >
                             <Bookmark
@@ -1229,8 +1322,8 @@ export const TranscriptPanel: React.FC = () => {
                               setEditingIndex(seg.segment_index);
                               setEditText(seg.text);
                             }}
-                            title="编辑校对文本"
-                            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                            title={t("transcript.editText")}
+                            className="rounded p-1 text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
@@ -1243,11 +1336,11 @@ export const TranscriptPanel: React.FC = () => {
                                 setNoteDraft(seg.note);
                               }
                             }}
-                            title="添加/查看笔记"
+                            title={t("transcript.addNote")}
                             className={`rounded p-1 transition ${
                               seg.note
-                                ? "text-emerald-400"
-                                : "text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
                             }`}
                           >
                             <StickyNote className="h-3.5 w-3.5" />
@@ -1258,11 +1351,15 @@ export const TranscriptPanel: React.FC = () => {
                               setCopiedIndex(seg.segment_index);
                               window.setTimeout(() => setCopiedIndex(null), 1200);
                             }}
-                            title="复制文本"
-                            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                            title={
+                              copiedIndex === seg.segment_index
+                                ? t("transcript.copied")
+                                : t("transcript.copyText")
+                            }
+                            className="rounded p-1 text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
                           >
                             {copiedIndex === seg.segment_index ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                             ) : (
                               <Copy className="h-3.5 w-3.5" />
                             )}
@@ -1278,14 +1375,14 @@ export const TranscriptPanel: React.FC = () => {
                             onChange={(e) => setEditText(e.target.value)}
                             rows={2}
                             autoFocus
-                            className="w-full rounded-lg border border-indigo-500/60 bg-zinc-950 p-2 text-sm text-zinc-100 outline-none"
+                            className="w-full rounded-lg border border-indigo-400 bg-white p-2 text-sm text-zinc-900 outline-none dark:border-indigo-500/60 dark:bg-zinc-950 dark:text-zinc-100"
                           />
                           <div className="flex justify-end gap-1.5">
                             <button
                               onClick={() => setEditingIndex(null)}
-                              className="rounded-md px-2.5 py-1 text-xs text-zinc-400 hover:bg-zinc-800"
+                              className="rounded-md px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-200/80 dark:text-zinc-400 dark:hover:bg-zinc-800"
                             >
-                              取消
+                              {t("transcript.cancelBtn")}
                             </button>
                             <button
                               onClick={() => {
@@ -1294,14 +1391,14 @@ export const TranscriptPanel: React.FC = () => {
                               }}
                               className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
                             >
-                              保存
+                              {t("transcript.save")}
                             </button>
                           </div>
                         </div>
                       ) : seg.words.length > 0 &&
                         !seg.words.some((w) => w.word.includes("\uFFFD")) ? (
                         <div
-                          className="text-sm leading-relaxed text-zinc-100"
+                          className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100"
                           onDoubleClick={() => {
                             setEditingIndex(seg.segment_index);
                             setEditText(seg.text);
@@ -1321,10 +1418,12 @@ export const TranscriptPanel: React.FC = () => {
                                   isCjk ? "mr-0 px-[1px]" : "mr-1 px-0.5"
                                 } inline-block cursor-pointer rounded transition ${
                                   isWordActive
-                                    ? "bg-indigo-500/40 text-white"
-                                    : "hover:bg-zinc-700/70"
+                                    ? "bg-indigo-600/20 text-indigo-950 dark:bg-indigo-500/40 dark:text-white"
+                                    : "hover:bg-zinc-200/80 dark:hover:bg-zinc-700/70"
                                 }`}
-                                title={`跳转到 ${formatTime(w.start)}`}
+                                title={t("transcript.jumpToWordTitle", {
+                                  time: formatTime(w.start),
+                                })}
                               >
                                 {w.word}
                               </span>
@@ -1338,7 +1437,7 @@ export const TranscriptPanel: React.FC = () => {
                             setEditingIndex(seg.segment_index);
                             setEditText(seg.text);
                           }}
-                          className="cursor-pointer text-sm leading-relaxed text-zinc-100"
+                          className="cursor-pointer text-sm leading-relaxed text-zinc-900 dark:text-zinc-100"
                         >
                           {seg.text}
                         </p>
@@ -1346,12 +1445,12 @@ export const TranscriptPanel: React.FC = () => {
 
                       {/* Existing note display or editor */}
                       {isNoteOpen ? (
-                        <div className="mt-2 space-y-1.5 border-t border-zinc-800 pt-2">
+                        <div className="mt-2 space-y-1.5 border-t border-zinc-200 pt-2 dark:border-zinc-800">
                           <input
                             type="text"
                             value={noteDraft}
                             onChange={(e) => setNoteDraft(e.target.value)}
-                            placeholder="记录生词、连读、语法点..."
+                            placeholder={t("transcript.notePlaceholder")}
                             autoFocus
                             onKeyDown={(e) => {
                               if (e.key === "Enter") {
@@ -1359,14 +1458,14 @@ export const TranscriptPanel: React.FC = () => {
                                 setNoteOpenIndex(null);
                               }
                             }}
-                            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+                            className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 outline-none focus:border-emerald-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:placeholder-zinc-500"
                           />
                           <div className="flex justify-end gap-1.5">
                             <button
                               onClick={() => setNoteOpenIndex(null)}
-                              className="rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
+                              className="rounded px-2 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-200/80 dark:text-zinc-400 dark:hover:bg-zinc-800"
                             >
-                              关闭
+                              {t("transcript.closeBtn")}
                             </button>
                             <button
                               onClick={() => {
@@ -1375,7 +1474,7 @@ export const TranscriptPanel: React.FC = () => {
                               }}
                               className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] text-white hover:bg-emerald-500"
                             >
-                              保存笔记
+                              {t("transcript.saveNote")}
                             </button>
                           </div>
                         </div>
@@ -1386,9 +1485,9 @@ export const TranscriptPanel: React.FC = () => {
                               setNoteOpenIndex(seg.segment_index);
                               setNoteDraft(seg.note);
                             }}
-                            className="mt-2 cursor-pointer rounded-lg bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300/90"
+                            className="mt-2 cursor-pointer rounded-lg bg-emerald-50 px-2.5 py-1 text-xs text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300/90"
                           >
-                            笔记：{seg.note}
+                            {t("transcript.notePrefix", { note: seg.note })}
                           </div>
                         )
                       )}
@@ -1413,7 +1512,7 @@ export const TranscriptPanel: React.FC = () => {
             className="absolute right-5 bottom-4 inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500"
           >
             <Crosshair className="h-3.5 w-3.5" />
-            回到当前句
+            {t("transcript.jumpToCurrent")}
           </button>
         )}
       </div>

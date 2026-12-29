@@ -175,6 +175,9 @@ export interface ModelDownloadProgressEvent {
   error?: string | null;
 }
 
+export type ThemeMode = "dark" | "light";
+export type UiLocale = "zh" | "en" | "ja";
+
 export type SubtitleOverlayMode = "show" | "blur" | "hide";
 export type ExportFormat = "srt" | "vtt" | "txt" | "md";
 

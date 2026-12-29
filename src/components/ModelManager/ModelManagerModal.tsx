@@ -13,6 +13,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { getLocalizedModelMeta, type TranslationKey, useI18n } from "../../i18n";
 import { api, pickLocalModelPath, pickModelsDirectory } from "../../services/tauri";
 import { useAppStore } from "../../stores/appStore";
 import type { ModelCategory, ModelStatusDto } from "../../types";
@@ -22,37 +23,38 @@ type CategoryFilter = "all" | ModelCategory;
 
 const CATEGORY_META: {
   key: ModelCategory;
-  title: string;
-  shortTitle: string;
-  subtitle: string;
+  titleKey: TranslationKey;
+  shortTitleKey: TranslationKey;
+  subtitleKey: TranslationKey;
 }[] = [
   {
     key: "small",
-    title: "轻量小模型",
-    shortTitle: "小模型",
-    subtitle: "约 230–270 MB · 极速识别、低内存占用，适合轻薄本与日常快听",
+    titleKey: "models.catSmall",
+    shortTitleKey: "models.catSmallShort",
+    subtitleKey: "models.catSmallSub",
   },
   {
     key: "medium",
-    title: "均衡中模型",
-    shortTitle: "中模型",
-    subtitle: "约 540–580 MB · 速度与精度平衡，英语及多语种日常精听推荐",
+    titleKey: "models.catMedium",
+    shortTitleKey: "models.catMediumShort",
+    subtitleKey: "models.catMediumSub",
   },
   {
     key: "large",
-    title: "高精度大模型",
-    shortTitle: "大模型",
-    subtitle: "约 870 MB–1.1 GB · 最高识别精度，适合长难句、复杂口音与全精度需求",
+    titleKey: "models.catLarge",
+    shortTitleKey: "models.catLargeShort",
+    subtitleKey: "models.catLargeSub",
   },
   {
     key: "vad",
-    title: "辅助断句组件",
-    shortTitle: "断句组件",
-    subtitle: "双引擎共用语音端点检测，提升断句自然度并减少静音幻觉",
+    titleKey: "models.catVad",
+    shortTitleKey: "models.catVadShort",
+    subtitleKey: "models.catVadSub",
   },
 ];
 
 export const ModelManagerModal: React.FC = () => {
+  const { locale, t } = useI18n();
   const show = useAppStore((s) => s.showModelModal);
   const setShow = useAppStore((s) => s.setShowModelModal);
   const overview = useAppStore((s) => s.modelsOverview);
@@ -66,13 +68,16 @@ export const ModelManagerModal: React.FC = () => {
   const groupedSections = useMemo(() => {
     const models = overview?.models ?? [];
     const sections = CATEGORY_META.map((meta) => ({
-      ...meta,
+      key: meta.key,
+      title: t(meta.titleKey),
+      shortTitle: t(meta.shortTitleKey),
+      subtitle: t(meta.subtitleKey),
       items: models.filter((m) => m.category === meta.key),
     })).filter((sec) => sec.items.length > 0);
 
     if (activeCategory === "all") return sections;
     return sections.filter((sec) => sec.key === activeCategory);
-  }, [overview?.models, activeCategory]);
+  }, [overview?.models, activeCategory, t]);
 
   if (!show || !overview) return null;
 
@@ -87,7 +92,10 @@ export const ModelManagerModal: React.FC = () => {
 
   const handleChangeModelsDir = async () => {
     setErrorMsg(null);
-    const chosen = await pickModelsDirectory(overview.models_dir);
+    const chosen = await pickModelsDirectory(
+      overview.models_dir,
+      t("dialog.pickModelsDirTitle")
+    );
     if (!chosen) return;
     try {
       const next = await api.setModelsDir(chosen);
@@ -126,9 +134,13 @@ export const ModelManagerModal: React.FC = () => {
     }
   };
 
-  const handleImportLocal = async (modelId: string, isSenseVoiceDir: boolean) => {
+  const handleImportLocal = async (modelId: string, isDirModel: boolean) => {
     setErrorMsg(null);
-    const chosen = await pickLocalModelPath(isSenseVoiceDir);
+    const chosen = await pickLocalModelPath(isDirModel, {
+      dirTitle: t("dialog.pickModelDirTitle"),
+      fileTitle: t("dialog.pickModelFileTitle"),
+      filterName: t("dialog.pickModelFileFilter"),
+    });
     if (!chosen) return;
     try {
       await api.importLocalModel(modelId, chosen);
@@ -147,6 +159,7 @@ export const ModelManagerModal: React.FC = () => {
   };
 
   const renderModelCard = (m: ModelStatusDto) => {
+    const meta = getLocalizedModelMeta(m, locale);
     const dl = downloadProgress[m.id];
     const isDownloading = dl?.status === "downloading";
     const isDirModel =
@@ -157,14 +170,29 @@ export const ModelManagerModal: React.FC = () => {
     const disabledWhisper = m.engine === "whisper-rs" && !overview.whisper_compiled;
 
     const engineBadge = m.is_vad
-      ? { label: "Silero VAD", cls: "bg-sky-500/15 text-sky-300" }
+      ? {
+          label: "Silero VAD",
+          cls: "bg-sky-500/10 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
+        }
       : m.engine === "sensevoice-small"
-        ? { label: "SenseVoice ONNX", cls: "bg-emerald-500/15 text-emerald-300" }
+        ? {
+            label: "SenseVoice ONNX",
+            cls: "bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+          }
         : m.engine === "parakeet-tdt"
-          ? { label: "Parakeet TDT", cls: "bg-teal-500/15 text-teal-300" }
+          ? {
+              label: "Parakeet TDT",
+              cls: "bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300",
+            }
           : m.engine === "qwen3-asr"
-            ? { label: "Qwen3-ASR", cls: "bg-fuchsia-500/15 text-fuchsia-300" }
-            : { label: "whisper-rs", cls: "bg-indigo-500/15 text-indigo-300" };
+            ? {
+                label: "Qwen3-ASR",
+                cls: "bg-fuchsia-500/10 text-fuchsia-700 dark:bg-fuchsia-500/15 dark:text-fuchsia-300",
+              }
+            : {
+                label: "whisper-rs",
+                cls: "bg-indigo-500/10 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300",
+              };
 
     const hasNativeGpu =
       m.gpu_support.includes("DirectML") ||
@@ -174,52 +202,58 @@ export const ModelManagerModal: React.FC = () => {
     return (
       <div
         key={m.id}
-        className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 transition hover:border-zinc-700"
+        className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950/70 dark:hover:border-zinc-700"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <h3 className="text-sm font-semibold text-zinc-100">{m.name}</h3>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                {m.name}
+              </h3>
               <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${engineBadge.cls}`}>
                 {engineBadge.label}
               </span>
-              <span className="rounded-md border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+              <span className="rounded-md border border-zinc-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-700 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300">
                 {m.precision}
               </span>
               <span
                 className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
                   hasNativeGpu
-                    ? "bg-amber-500/15 text-amber-300"
-                    : "bg-zinc-800 text-zinc-400"
+                    ? "bg-amber-500/15 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                    : "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
                 }`}
               >
                 {hasNativeGpu && <Zap className="h-2.5 w-2.5" />}
-                {m.gpu_support}
+                {meta.gpu_support}
               </span>
               {m.downloaded && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
                   <CheckCircle2 className="h-3 w-3" />
-                  已就绪 ({formatBytes(m.disk_bytes)})
+                  {t("models.readyBadge", { size: formatBytes(m.disk_bytes) })}
                 </span>
               )}
             </div>
 
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{m.description}</p>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+              {meta.description}
+            </p>
 
             {/* Suitable languages highlight row */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-200">
-                <Languages className="h-3 w-3 text-indigo-400" />
-                适合语言：{m.supported_languages}
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-200">
+                <Languages className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                {t("models.suitableLanguages", { languages: meta.supported_languages })}
               </span>
-              <span className="text-[11px] text-zinc-400">{m.recommended_for}</span>
+              <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                {meta.recommended_for}
+              </span>
             </div>
 
             <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] text-zinc-500">
-              <span>体积：{m.size_label}</span>
+              <span>{t("models.sizeLabel", { size: m.size_label })}</span>
               <span className="inline-flex items-center gap-1">
                 <Cpu className="h-3 w-3" />
-                内存/显存：{m.ram_hint}
+                {t("models.ramLabel", { ram: m.ram_hint })}
               </span>
             </div>
           </div>
@@ -229,9 +263,9 @@ export const ModelManagerModal: React.FC = () => {
             {isDownloading ? (
               <button
                 onClick={() => void api.cancelModelDownload(m.id)}
-                className="rounded-lg bg-red-600/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500"
+                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 dark:bg-red-600/80 dark:hover:bg-red-500"
               >
-                取消
+                {t("models.cancel")}
               </button>
             ) : (
               <>
@@ -242,26 +276,26 @@ export const ModelManagerModal: React.FC = () => {
                     className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    下载
+                    {t("models.download")}
                   </button>
                 )}
                 <button
                   onClick={() => void handleImportLocal(m.id, isDirModel)}
                   title={
                     isDirModel
-                      ? "导入包含该模型完整文件的本地目录"
-                      : "导入本地已下载的模型文件"
+                      ? t("models.importDirTitle")
+                      : t("models.importFileTitle")
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white"
                 >
                   <FolderInput className="h-3.5 w-3.5" />
-                  本地导入
+                  {t("models.importLocal")}
                 </button>
                 {m.downloaded && (
                   <button
                     onClick={() => void handleDelete(m.id)}
-                    title="删除本地模型"
-                    className="rounded-lg border border-zinc-800 p-1.5 text-zinc-400 transition hover:border-red-500/40 hover:bg-red-950/40 hover:text-red-300"
+                    title={t("models.deleteModelTitle")}
+                    className="rounded-lg border border-zinc-200 p-1.5 text-zinc-500 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -274,17 +308,20 @@ export const ModelManagerModal: React.FC = () => {
         {/* Download progress bar */}
         {isDownloading && dl && (
           <div className="mt-3">
-            <div className="mb-1 flex items-center justify-between text-[11px] text-indigo-300">
+            <div className="mb-1 flex items-center justify-between text-[11px] text-indigo-600 dark:text-indigo-300">
               <span className="flex items-center gap-1.5">
                 <Loader2 className="h-3 w-3 animate-spin" />
-                正在下载 {dl.file_name} ({formatBytes(dl.downloaded_bytes)} /{" "}
-                {formatBytes(dl.total_bytes)})
+                {t("models.downloading", {
+                  file: dl.file_name,
+                  downloaded: formatBytes(dl.downloaded_bytes),
+                  total: formatBytes(dl.total_bytes),
+                })}
               </span>
               <span className="font-mono">
                 {formatBytes(dl.speed_bps)}/s · {Math.round(dl.progress * 100)}%
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
               <div
                 className="h-full rounded-full bg-indigo-500 transition-all"
                 style={{ width: `${Math.round(dl.progress * 100)}%` }}
@@ -294,8 +331,8 @@ export const ModelManagerModal: React.FC = () => {
         )}
 
         {dl?.status === "error" && dl.error && (
-          <div className="mt-2 rounded bg-red-950/50 px-2.5 py-1.5 text-xs text-red-300">
-            下载失败：{dl.error}（支持断点续传，可稍后重试或使用本地导入）
+          <div className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:border-transparent dark:bg-red-950/50 dark:text-red-300">
+            {t("models.downloadFailed", { error: dl.error })}
           </div>
         )}
       </div>
@@ -303,44 +340,46 @@ export const ModelManagerModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm dark:bg-black/70">
+      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
           <div>
-            <h2 className="text-base font-semibold text-zinc-100">本地离线 ASR 模型管理</h2>
-            <p className="mt-0.5 text-xs text-zinc-400">
-              {overview.directml_enabled
-                ? "DirectML GPU 加速已就绪（SenseVoice / Parakeet TDT 直连显卡）"
-                : "当前为 CPU 推理构建"}
+            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              {t("models.modalTitle")}
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+              {overview.directml_enabled ? t("models.dmlReady") : t("models.cpuBuild")}
               {overview.whisper_gpu_enabled
-                ? " · Whisper GPU 加速已启用"
-                : " · Whisper 需装 CUDA/Vulkan SDK 后启用显卡编译"}
+                ? t("models.whisperGpuEnabled")
+                : t("models.whisperGpuHint")}
             </p>
           </div>
           <button
             onClick={() => setShow(false)}
-            className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
+            className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Custom installation directory */}
-        <div className="space-y-2 border-b border-zinc-800/80 bg-zinc-950/60 px-5 py-3 text-xs">
+        <div className="space-y-2 border-b border-zinc-200/80 bg-zinc-50 px-5 py-3 text-xs dark:border-zinc-800/80 dark:bg-zinc-950/60">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-zinc-300">
-              <HardDrive className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-              <span className="shrink-0 text-zinc-400">模型安装目录：</span>
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-zinc-700 dark:text-zinc-300">
+              <HardDrive className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <span className="shrink-0 text-zinc-500 dark:text-zinc-400">
+                {t("models.installDir")}
+              </span>
               <span
-                className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-200"
+                className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-800 dark:text-zinc-200"
                 title={overview.models_dir}
               >
                 {overview.models_dir}
               </span>
               {overview.is_custom_models_dir && (
-                <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                  自定义
+                <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                  {t("models.customBadge")}
                 </span>
               )}
             </div>
@@ -351,39 +390,37 @@ export const ModelManagerModal: React.FC = () => {
                 onClick={() => void handleChangeModelsDir()}
                 title={
                   hasActiveDownloads
-                    ? "请先等待当前下载完成或取消后再更改目录"
-                    : "选择新的本地文件夹作为模型下载与安装目录"
+                    ? t("models.changeDirDisabled")
+                    : t("models.changeDirTitle")
                 }
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-200 transition hover:border-indigo-500/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 transition hover:border-indigo-500/50 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-500/50 dark:hover:text-white"
               >
-                <FolderCog className="h-3.5 w-3.5 text-indigo-400" />
-                更改目录
+                <FolderCog className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                {t("models.changeDir")}
               </button>
               {overview.is_custom_models_dir && (
                 <button
                   disabled={hasActiveDownloads}
                   onClick={() => void handleResetModelsDir()}
-                  title={`恢复默认目录：${overview.default_models_dir}`}
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                  title={t("models.resetDefaultTitle", { dir: overview.default_models_dir })}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  恢复默认
+                  {t("models.resetDefault")}
                 </button>
               )}
             </div>
           </div>
 
-          <div className="text-[11px] text-zinc-500">
-            新下载的模型将从 HuggingFace 官方源保存到上述目录；更改目录不会删除旧目录中的文件，若目标目录已有模型将自动识别。
-          </div>
+          <div className="text-[11px] text-zinc-500">{t("models.dirHint")}</div>
         </div>
 
         {/* Category Filter Tabs */}
-        <div className="flex items-center gap-1.5 border-b border-zinc-800/80 bg-zinc-900/90 px-5 py-2.5">
+        <div className="flex items-center gap-1.5 border-b border-zinc-200/80 bg-white/95 px-5 py-2.5 dark:border-zinc-800/80 dark:bg-zinc-900/90">
           {(
             [
-              { key: "all", label: "全部模型" },
-              ...CATEGORY_META.map((c) => ({ key: c.key, label: c.shortTitle })),
+              { key: "all", label: t("models.tabAll") },
+              ...CATEGORY_META.map((c) => ({ key: c.key, label: t(c.shortTitleKey) })),
             ] as { key: CategoryFilter; label: string }[]
           ).map((tab) => {
             const active = activeCategory === tab.key;
@@ -394,13 +431,15 @@ export const ModelManagerModal: React.FC = () => {
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                   active
                     ? "bg-indigo-600 text-white shadow-sm shadow-indigo-600/20"
-                    : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                    : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                 }`}
               >
                 <span>{tab.label}</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                    active ? "bg-white/20 text-white" : "bg-zinc-800 text-zinc-400"
+                    active
+                      ? "bg-white/20 text-white"
+                      : "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
                   }`}
                 >
                   {countByCategory(tab.key)}
@@ -411,7 +450,7 @@ export const ModelManagerModal: React.FC = () => {
         </div>
 
         {errorMsg && (
-          <div className="mx-5 mt-3 rounded-lg border border-red-500/30 bg-red-950/50 px-3 py-2 text-xs text-red-300">
+          <div className="mx-5 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-950/50 dark:text-red-300">
             {errorMsg}
           </div>
         )}
@@ -420,8 +459,8 @@ export const ModelManagerModal: React.FC = () => {
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {groupedSections.map((section) => (
             <div key={section.key} className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-zinc-800/70 pb-1.5">
-                <h3 className="text-xs font-semibold tracking-wide text-zinc-200">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-zinc-200 pb-1.5 dark:border-zinc-800/70">
+                <h3 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
                   {section.title}
                 </h3>
                 <span className="text-[11px] text-zinc-500">{section.subtitle}</span>
