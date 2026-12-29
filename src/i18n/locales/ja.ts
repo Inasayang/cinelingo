@@ -220,6 +220,10 @@ export const ja: Record<TranslationKey, string> = {
   "transcript.closeBtn": "閉じる",
   "transcript.saveNote": "メモを保存",
   "transcript.jumpToWordTitle": "{time} へ移動",
+  "transcript.collapsePanel": "認識パネルを折りたたむ",
+  "transcript.expandPanel": "認識パネルを展開",
+  "transcript.panelCollapsedCount": "{count} 文",
+  "transcript.deleteBtn": "削除",
 
   // Language options (full & short)
   "lang.auto": "自動検出 (Auto)",

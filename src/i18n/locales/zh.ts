@@ -200,6 +200,10 @@ export const zh = {
   "transcript.closeBtn": "关闭",
   "transcript.saveNote": "保存笔记",
   "transcript.jumpToWordTitle": "跳转到 {time}",
+  "transcript.collapsePanel": "收起识别面板",
+  "transcript.expandPanel": "展开识别面板",
+  "transcript.panelCollapsedCount": "{count} 句",
+  "transcript.deleteBtn": "删除",
 
   // Language options (full & short)
   "lang.auto": "自动检测 (Auto)",

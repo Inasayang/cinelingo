@@ -216,6 +216,10 @@ export const en: Record<TranslationKey, string> = {
   "transcript.closeBtn": "Close",
   "transcript.saveNote": "Save Note",
   "transcript.jumpToWordTitle": "Jump to {time}",
+  "transcript.collapsePanel": "Collapse ASR Panel",
+  "transcript.expandPanel": "Expand ASR Panel",
+  "transcript.panelCollapsedCount": "{count} lines",
+  "transcript.deleteBtn": "Delete",
 
   // Language options (full & short)
   "lang.auto": "Auto Detect",

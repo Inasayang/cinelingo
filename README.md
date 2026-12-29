@@ -15,7 +15,8 @@
 
 <br />
 
-<img src="./cinelingo.png" alt="CineLingo 界面预览" width="100%" />
+<img src="./cinelingo_0.png" alt="CineLingo 界面预览" width="100%" />
+<img src="./cinelingo_1.png" alt="CineLingo 界面预览" width="100%" />
 
 </div>
 

@@ -4,6 +4,8 @@ import {
   AlertCircle,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Crosshair,
   Download,
@@ -56,10 +58,12 @@ import {
 export const TranscriptPanel: React.FC = () => {
   const { locale, t } = useI18n();
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
-  const programmaticScrollRef = useRef(false);
+  const lastScrolledRowRef = useRef<number>(-1);
+  const rafScrollRef = useRef<number | null>(null);
 
   const media = useAppStore((s) => s.media);
   const currentTime = useAppStore((s) => s.currentTime);
+  const seekTarget = useAppStore((s) => s.seekTarget);
   const segments = useAppStore((s) => s.segments);
   const modelsOverview = useAppStore((s) => s.modelsOverview);
   const selectedModelId = useAppStore((s) => s.selectedModelId);
@@ -94,6 +98,7 @@ export const TranscriptPanel: React.FC = () => {
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
   const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
+  const setRecentVideos = useAppStore((s) => s.setRecentVideos);
   const setIsLoadingCache = useAppStore((s) => s.setIsLoadingCache);
   const applyCachedTranscript = useAppStore((s) => s.applyCachedTranscript);
   const clearTranscriptForUncached = useAppStore((s) => s.clearTranscriptForUncached);
@@ -113,9 +118,30 @@ export const TranscriptPanel: React.FC = () => {
   const [noteDraft, setNoteDraft] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<"regenerate" | "delete" | null>(
-    null
-  );
+  const [asrPanelCollapsed, setAsrPanelCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("cinelingo_asr_panel_collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleAsrPanelCollapsed = () => {
+    setAsrPanelCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("cinelingo_asr_panel_collapsed", String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+  const [confirmAction, setConfirmAction] = useState<
+    | { type: "regenerate" }
+    | { type: "delete"; modelId: string; language: string }
+    | null
+  >(null);
 
   const asrModels = useMemo(
     () => (modelsOverview?.models ?? []).filter((m) => !m.is_vad),
@@ -177,12 +203,68 @@ export const TranscriptPanel: React.FC = () => {
     return filteredSegments.findIndex((s) => s.segment_index === activeSegIdx);
   }, [filteredSegments, activeSegIdx]);
 
+  // Nearest row at or before currentTime (keeps list aligned even during silent gaps between lines)
+  const nearestFilteredRow = useMemo(() => {
+    if (activeFilteredRow >= 0) return activeFilteredRow;
+    if (filteredSegments.length === 0) return -1;
+    let lo = 0;
+    let hi = filteredSegments.length - 1;
+    let candidate = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (filteredSegments[mid].start <= currentTime + 0.05) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return candidate;
+  }, [activeFilteredRow, filteredSegments, currentTime]);
+
   const rowVirtualizer = useVirtualizer({
     count: filteredSegments.length,
     getScrollElement: () => scrollParentRef.current,
     estimateSize: () => 92,
     overscan: 8,
   });
+
+  const scrollToRowCentered = (rowIndex: number, forceInstant = false) => {
+    if (rowIndex < 0 || rowIndex >= filteredSegments.length) return;
+    if (rafScrollRef.current !== null) {
+      window.cancelAnimationFrame(rafScrollRef.current);
+      rafScrollRef.current = null;
+    }
+
+    const prevRow = lastScrolledRowRef.current;
+    const isFarJump = forceInstant || prevRow < 0 || Math.abs(rowIndex - prevRow) > 6;
+    lastScrolledRowRef.current = rowIndex;
+
+    rowVirtualizer.scrollToIndex(rowIndex, {
+      align: "center",
+      behavior: isFarJump ? "auto" : "smooth",
+    });
+
+    // For long jumps with dynamically measured virtual rows, run a follow-up alignment
+    // pass after TanStack Virtual measures the newly mounted items.
+    if (isFarJump) {
+      rafScrollRef.current = window.requestAnimationFrame(() => {
+        rafScrollRef.current = null;
+        rowVirtualizer.scrollToIndex(rowIndex, {
+          align: "center",
+          behavior: "auto",
+        });
+      });
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (rafScrollRef.current !== null) {
+        window.cancelAnimationFrame(rafScrollRef.current);
+      }
+    };
+  }, []);
 
   const isRunning = activeTaskId !== null;
   const isPaused = isRunning && asrStage === "paused";
@@ -204,19 +286,17 @@ export const TranscriptPanel: React.FC = () => {
   const hasCachedTranscript =
     !isRunning && segments.length > 0 && (fromCache || currentCachedMeta !== null);
 
-  // Auto-scroll to active segment
+  // Auto-scroll to active segment as playback advances or transcript switches
   useEffect(() => {
-    if (!autoScroll || activeFilteredRow < 0) return;
-    programmaticScrollRef.current = true;
-    rowVirtualizer.scrollToIndex(activeFilteredRow, {
-      align: "center",
-      behavior: "smooth",
-    });
-    const timer = window.setTimeout(() => {
-      programmaticScrollRef.current = false;
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [activeFilteredRow, autoScroll, rowVirtualizer]);
+    if (!autoScroll || nearestFilteredRow < 0) return;
+    scrollToRowCentered(nearestFilteredRow);
+  }, [nearestFilteredRow, autoScroll, filteredSegments.length]);
+
+  // Re-align immediately on explicit user seeks (even if nearestFilteredRow didn't change)
+  useEffect(() => {
+    if (!seekTarget || !autoScroll || nearestFilteredRow < 0) return;
+    scrollToRowCentered(nearestFilteredRow, true);
+  }, [seekTarget?.seq]);
 
   // Reset transient panel UI state when switching videos
   useEffect(() => {
@@ -224,7 +304,9 @@ export const TranscriptPanel: React.FC = () => {
     setNoteOpenIndex(null);
     setConfirmAction(null);
     setExportMenuOpen(false);
-  }, [media?.file_hash]);
+    lastScrolledRowRef.current = -1;
+    setAutoScroll(true);
+  }, [media?.file_hash, setAutoScroll]);
 
   // When media, model, language, or cacheRefreshToken changes, check local SQLite cache automatically
   useEffect(() => {
@@ -290,19 +372,25 @@ export const TranscriptPanel: React.FC = () => {
     setSelectedLanguage(meta.language);
   };
 
-  const handleDeleteCachedTranscript = async () => {
+  const handleDeleteCachedTranscript = async (
+    targetModelId: string,
+    targetLanguage: string
+  ) => {
     if (!media || isRunning) return;
     try {
       await api.deleteCachedTranscript(
         media.file_hash,
-        selectedModelId,
-        selectedLanguage
+        targetModelId,
+        targetLanguage
       );
       const nextList = await api.listVideoTranscripts(media.file_hash);
       setCachedTranscripts(nextList);
-      clearTranscriptForUncached();
-      setEditingIndex(null);
-      setNoteOpenIndex(null);
+      void api.getRecentVideos().then(setRecentVideos).catch(() => {});
+      if (targetModelId === selectedModelId && targetLanguage === selectedLanguage) {
+        clearTranscriptForUncached();
+        setEditingIndex(null);
+        setNoteOpenIndex(null);
+      }
       setConfirmAction(null);
     } catch (err) {
       useAppStore.setState({ asrError: String(err) });
@@ -450,8 +538,64 @@ export const TranscriptPanel: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col bg-zinc-50 dark:bg-zinc-950">
-      {/* 2-Step Decoupled Audio Decode & ASR Bar */}
-      <div className="border-b border-zinc-200 bg-white/90 p-3 dark:border-zinc-800/80 dark:bg-zinc-900/60">
+      {/* 2-Step Decoupled Audio Decode & ASR Bar (Collapsible) */}
+      {asrPanelCollapsed ? (
+        <button
+          type="button"
+          onClick={toggleAsrPanelCollapsed}
+          title={t("transcript.expandPanel")}
+          className="group flex w-full items-center justify-between gap-2 border-b border-zinc-200 bg-white/90 px-3 py-2 text-left text-xs transition hover:bg-zinc-100/80 dark:border-zinc-800/80 dark:bg-zinc-900/70 dark:hover:bg-zinc-800/70"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+              <Sparkles className="h-3 w-3 text-indigo-500 dark:text-indigo-400" />
+              <span className="max-w-[180px] truncate">
+                {selectedModel?.name ?? selectedModelId}
+              </span>
+            </span>
+            <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
+              {getShortLanguageLabel(selectedLanguage, locale)}
+            </span>
+
+            {isRunning ? (
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium ${
+                  isPaused || isPausing
+                    ? "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                    : "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                }`}
+              >
+                {isPaused ? (
+                  <Pause className="h-3 w-3" />
+                ) : (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                )}
+                <span>{Math.round(asrProgress * 100)}%</span>
+              </span>
+            ) : isDecoding ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>{Math.round(decodeProgress * 100)}%</span>
+              </span>
+            ) : asrError || decodeError ? (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-500 dark:text-red-400" />
+            ) : segments.length > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <Check className="h-3 w-3" />
+                <span>
+                  {t("transcript.panelCollapsedCount", { count: segments.length })}
+                </span>
+              </span>
+            ) : null}
+          </div>
+
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-zinc-500 transition group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-100">
+            <span>{t("transcript.expandPanel")}</span>
+            <ChevronDown className="h-3.5 w-3.5" />
+          </span>
+        </button>
+      ) : (
+        <div className="border-b border-zinc-200 bg-white/90 px-3 pt-3 pb-1.5 dark:border-zinc-800/80 dark:bg-zinc-900/60">
         {/* Step 1 Strip: Decoupled 16kHz Audio Decode Cache */}
         <div className="mb-2.5 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-2 dark:border-zinc-800/90 dark:bg-zinc-950/70">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -765,7 +909,7 @@ export const TranscriptPanel: React.FC = () => {
                     setShowModelModal(true);
                     return;
                   }
-                  setConfirmAction("regenerate");
+                  setConfirmAction({ type: "regenerate" });
                 }}
                 disabled={!media || isDecoding}
                 title={t("transcript.regenerateTitle")}
@@ -776,13 +920,20 @@ export const TranscriptPanel: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setConfirmAction("delete")}
+                onClick={() =>
+                  setConfirmAction({
+                    type: "delete",
+                    modelId: selectedModelId,
+                    language: selectedLanguage,
+                  })
+                }
                 disabled={!media || isDecoding}
                 title={t("transcript.deleteTranscriptTitle")}
                 aria-label={t("transcript.deleteTranscriptTitle")}
-                className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-500 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
               >
                 <Trash2 className="h-3.5 w-3.5" />
+                <span>{t("transcript.deleteBtn")}</span>
               </button>
             </div>
           ) : (
@@ -833,45 +984,65 @@ export const TranscriptPanel: React.FC = () => {
                 const modelName = modelNameById.get(meta.model_id) ?? meta.model_id;
                 const langShort = getShortLanguageLabel(meta.language, locale);
                 return (
-                  <button
+                  <div
                     key={`${meta.model_id}::${meta.language}`}
-                    type="button"
-                    disabled={isRunning}
-                    onClick={() => handleSelectCachedPill(meta)}
-                    title={
-                      meta.created_at
-                        ? t("transcript.switchCachedPillTitleWithTime", {
-                            model: modelName,
-                            lang: langShort,
-                            time: formatTranscriptTime(meta.created_at),
-                          })
-                        : t("transcript.switchCachedPillTitle", {
-                            model: modelName,
-                            lang: langShort,
-                          })
-                    }
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`inline-flex items-center rounded-full border text-[11px] font-medium transition ${
                       isCurrent
                         ? "border-emerald-300 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-500/20 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200 dark:ring-emerald-500/20"
                         : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                     }`}
                   >
-                    {isCurrent && (
-                      <Check className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    )}
-                    <span>
-                      {modelName} · {langShort} ·{" "}
-                      {t("transcript.cachedCountSuffix", {
-                        count: meta.segment_count,
-                      })}
-                    </span>
-                    {meta.bookmarked_count > 0 && (
-                      <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-300">
-                        <Bookmark className="h-2.5 w-2.5 fill-current" />
-                        <span>{meta.bookmarked_count}</span>
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => handleSelectCachedPill(meta)}
+                      title={
+                        meta.created_at
+                          ? t("transcript.switchCachedPillTitleWithTime", {
+                              model: modelName,
+                              lang: langShort,
+                              time: formatTranscriptTime(meta.created_at),
+                            })
+                          : t("transcript.switchCachedPillTitle", {
+                              model: modelName,
+                              lang: langShort,
+                            })
+                      }
+                      className="inline-flex items-center gap-1 py-0.5 pr-1 pl-2.5 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isCurrent && (
+                        <Check className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      )}
+                      <span>
+                        {modelName} · {langShort} ·{" "}
+                        {t("transcript.cachedCountSuffix", {
+                          count: meta.segment_count,
+                        })}
                       </span>
-                    )}
-                  </button>
+                      {meta.bookmarked_count > 0 && (
+                        <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-300">
+                          <Bookmark className="h-2.5 w-2.5 fill-current" />
+                          <span>{meta.bookmarked_count}</span>
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRunning || isDecoding}
+                      onClick={() =>
+                        setConfirmAction({
+                          type: "delete",
+                          modelId: meta.model_id,
+                          language: meta.language,
+                        })
+                      }
+                      title={t("transcript.deleteTranscriptTitle")}
+                      aria-label={t("transcript.deleteTranscriptTitle")}
+                      className="mr-1 rounded-full p-0.5 text-zinc-400 transition hover:bg-red-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-500 dark:hover:bg-red-950/60 dark:hover:text-red-300"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -879,7 +1050,7 @@ export const TranscriptPanel: React.FC = () => {
         )}
 
         {/* Inline confirmation banner for regenerate / delete */}
-        {!isRunning && confirmAction === "regenerate" && (
+        {!isRunning && confirmAction?.type === "regenerate" && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/35 dark:text-amber-200">
             <div className="flex min-w-0 flex-1 items-start gap-2">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -920,21 +1091,28 @@ export const TranscriptPanel: React.FC = () => {
           </div>
         )}
 
-        {!isRunning && confirmAction === "delete" && (
+        {!isRunning && confirmAction?.type === "delete" && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-200">
             <div className="flex min-w-0 flex-1 items-start gap-2">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
               <span className="leading-relaxed">
                 {t("transcript.confirmDelete", {
-                  model: selectedModel?.name ?? selectedModelId,
-                  lang: getShortLanguageLabel(selectedLanguage, locale),
+                  model:
+                    modelNameById.get(confirmAction.modelId) ??
+                    confirmAction.modelId,
+                  lang: getShortLanguageLabel(confirmAction.language, locale),
                 })}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => void handleDeleteCachedTranscript()}
+                onClick={() =>
+                  void handleDeleteCachedTranscript(
+                    confirmAction.modelId,
+                    confirmAction.language
+                  )
+                }
                 className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-500"
               >
                 {t("transcript.confirmDeleteBtn")}
@@ -1043,7 +1221,21 @@ export const TranscriptPanel: React.FC = () => {
               </span>
             </div>
           )}
+
+        {/* Collapse handle */}
+        <div className="mt-1.5 flex justify-center">
+          <button
+            type="button"
+            onClick={toggleAsrPanelCollapsed}
+            title={t("transcript.collapsePanel")}
+            className="inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+            <span>{t("transcript.collapsePanel")}</span>
+          </button>
+        </div>
       </div>
+      )}
 
       {/* Search, filter & export bar */}
       <div className="flex items-center gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800/70 dark:bg-zinc-950">
@@ -1077,6 +1269,30 @@ export const TranscriptPanel: React.FC = () => {
         >
           <Bookmark className="h-3.5 w-3.5" />
           <span>{bookmarkedCount}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const next = !autoScroll;
+            setAutoScroll(next);
+            if (next && nearestFilteredRow >= 0) {
+              scrollToRowCentered(nearestFilteredRow, true);
+            }
+          }}
+          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+            autoScroll
+              ? "bg-indigo-100 text-indigo-800 ring-1 ring-indigo-400/60 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/40"
+              : "border border-zinc-300 bg-white text-zinc-600 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+          }`}
+          title={
+            autoScroll
+              ? t("transcript.autoScrollOnTitle")
+              : t("transcript.autoScrollOffTitle")
+          }
+        >
+          <Crosshair className="h-3.5 w-3.5" />
+          <span>{t("transcript.autoScroll")}</span>
         </button>
 
         {/* Export dropdown */}
@@ -1191,8 +1407,16 @@ export const TranscriptPanel: React.FC = () => {
         ) : (
           <div
             ref={scrollParentRef}
-            onScroll={() => {
-              if (!programmaticScrollRef.current && autoScroll) {
+            onWheel={() => {
+              if (autoScroll) setAutoScroll(false);
+            }}
+            onTouchStart={() => {
+              if (autoScroll) setAutoScroll(false);
+            }}
+            onPointerDown={(e) => {
+              // Pause auto-scroll if user grabs the vertical scrollbar directly
+              const el = scrollParentRef.current;
+              if (el && autoScroll && e.clientX >= el.getBoundingClientRect().right - 16) {
                 setAutoScroll(false);
               }
             }}
@@ -1500,14 +1724,11 @@ export const TranscriptPanel: React.FC = () => {
         )}
 
         {/* Floating "back to active sentence" button */}
-        {!autoScroll && activeFilteredRow >= 0 && (
+        {!autoScroll && nearestFilteredRow >= 0 && (
           <button
             onClick={() => {
               setAutoScroll(true);
-              rowVirtualizer.scrollToIndex(activeFilteredRow, {
-                align: "center",
-                behavior: "smooth",
-              });
+              scrollToRowCentered(nearestFilteredRow, true);
             }}
             className="absolute right-5 bottom-4 inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500"
           >
