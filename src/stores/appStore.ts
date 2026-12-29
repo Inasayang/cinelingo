@@ -1,0 +1,346 @@
+import { create } from "zustand";
+import type {
+  DecodedAudioInfo,
+  ModelDownloadProgressEvent,
+  ModelsOverview,
+  OpenedMedia,
+  RecentVideo,
+  SubtitleOverlayMode,
+  TranscriptSegment,
+} from "../types";
+
+interface AppStoreState {
+  // Media & playback
+  media: OpenedMedia | null;
+  recentVideos: RecentVideo[];
+  currentTime: number;
+  duration: number;
+  isPlaying: boolean;
+  playbackRate: number;
+  volume: number;
+  muted: boolean;
+  seekTarget: { time: number; seq: number } | null;
+
+  // Language learning playback controls
+  loopSentenceIndex: number | null;
+  shadowingPauseSec: number;
+  abLoop: { a: number | null; b: number | null };
+  subtitleOverlayMode: SubtitleOverlayMode;
+
+  // Audio decode cache (decoupled from ASR)
+  decodedAudio: DecodedAudioInfo | null;
+  decodeTaskId: string | null;
+  decodeStage: string;
+  decodeMessage: string;
+  decodeProgress: number;
+  decodeError: string | null;
+
+  // ASR & transcript
+  selectedModelId: string;
+  selectedLanguage: string;
+  useGpu: boolean;
+  segments: TranscriptSegment[];
+  activeTaskId: string | null;
+  asrStage: string;
+  asrMessage: string;
+  asrProgress: number;
+  asrError: string | null;
+  fromCache: boolean;
+  lastElapsedSec: number | null;
+
+  // Filtering & UI
+  searchQuery: string;
+  bookmarkedOnly: boolean;
+  autoScroll: boolean;
+  showModelModal: boolean;
+  showShortcutsModal: boolean;
+
+  // Models
+  modelsOverview: ModelsOverview | null;
+  downloadProgress: Record<string, ModelDownloadProgressEvent>;
+
+  // Actions
+  setMedia: (media: OpenedMedia | null) => void;
+  setRecentVideos: (videos: RecentVideo[]) => void;
+  setCurrentTime: (time: number) => void;
+  setDuration: (duration: number) => void;
+  setIsPlaying: (playing: boolean) => void;
+  setPlaybackRate: (rate: number) => void;
+  setVolume: (volume: number) => void;
+  setMuted: (muted: boolean) => void;
+  requestSeek: (time: number) => void;
+
+  setLoopSentenceIndex: (idx: number | null) => void;
+  setShadowingPauseSec: (sec: number) => void;
+  setAbLoop: (ab: { a: number | null; b: number | null }) => void;
+  setSubtitleOverlayMode: (mode: SubtitleOverlayMode) => void;
+
+  setSelectedModelId: (id: string) => void;
+  setSelectedLanguage: (lang: string) => void;
+  setUseGpu: (useGpu: boolean) => void;
+  setSegments: (segments: TranscriptSegment[]) => void;
+  appendSegment: (segment: TranscriptSegment) => void;
+  patchSegment: (
+    segmentIndex: number,
+    patch: Partial<Pick<TranscriptSegment, "text" | "bookmarked" | "note">>
+  ) => void;
+
+  setDecodedAudio: (info: DecodedAudioInfo | null) => void;
+  beginDecodeTask: (taskId: string) => void;
+  updateDecodeStatus: (
+    taskId: string,
+    stage: string,
+    message: string,
+    progress: number
+  ) => void;
+  completeDecodeTask: (fileHash: string, info: DecodedAudioInfo) => void;
+  failDecodeTask: (taskId: string, message: string) => void;
+
+  beginAsrTask: (taskId: string) => void;
+  updateAsrStatus: (taskId: string, stage: string, message: string, progress: number) => void;
+  completeAsrTask: (taskId: string, elapsedSec: number, fromCache: boolean) => void;
+  failAsrTask: (taskId: string, message: string) => void;
+  clearAsrState: () => void;
+
+  setSearchQuery: (q: string) => void;
+  setBookmarkedOnly: (v: boolean) => void;
+  setAutoScroll: (v: boolean) => void;
+  setShowModelModal: (v: boolean) => void;
+  setShowShortcutsModal: (v: boolean) => void;
+
+  setModelsOverview: (overview: ModelsOverview) => void;
+  updateDownloadProgress: (ev: ModelDownloadProgressEvent) => void;
+}
+
+export const useAppStore = create<AppStoreState>((set) => ({
+  media: null,
+  recentVideos: [],
+  currentTime: 0,
+  duration: 0,
+  isPlaying: false,
+  playbackRate: 1.0,
+  volume: 1.0,
+  muted: false,
+  seekTarget: null,
+
+  loopSentenceIndex: null,
+  shadowingPauseSec: 0,
+  abLoop: { a: null, b: null },
+  subtitleOverlayMode: "show",
+
+  decodedAudio: null,
+  decodeTaskId: null,
+  decodeStage: "idle",
+  decodeMessage: "",
+  decodeProgress: 0,
+  decodeError: null,
+
+  selectedModelId: "sensevoice-small-int8",
+  selectedLanguage: "auto",
+  useGpu: true,
+  segments: [],
+  activeTaskId: null,
+  asrStage: "idle",
+  asrMessage: "",
+  asrProgress: 0,
+  asrError: null,
+  fromCache: false,
+  lastElapsedSec: null,
+
+  searchQuery: "",
+  bookmarkedOnly: false,
+  autoScroll: true,
+  showModelModal: false,
+  showShortcutsModal: false,
+
+  modelsOverview: null,
+  downloadProgress: {},
+
+  setMedia: (media) =>
+    set({
+      media,
+      currentTime: media?.last_position_sec ?? 0,
+      duration: 0,
+      isPlaying: false,
+      loopSentenceIndex: null,
+      abLoop: { a: null, b: null },
+      decodedAudio: media?.decoded_audio ?? null,
+      decodeTaskId: null,
+      decodeStage: "idle",
+      decodeMessage: "",
+      decodeProgress: 0,
+      decodeError: null,
+      segments: [],
+      asrStage: "idle",
+      asrMessage: "",
+      asrProgress: 0,
+      asrError: null,
+      fromCache: false,
+      lastElapsedSec: null,
+    }),
+
+  setRecentVideos: (recentVideos) => set({ recentVideos }),
+  setCurrentTime: (currentTime) => set({ currentTime }),
+  setDuration: (duration) => set({ duration }),
+  setIsPlaying: (isPlaying) => set({ isPlaying }),
+  setPlaybackRate: (playbackRate) => set({ playbackRate }),
+  setVolume: (volume) => set({ volume }),
+  setMuted: (muted) => set({ muted }),
+  requestSeek: (time) =>
+    set((s) => ({
+      seekTarget: { time: Math.max(0, time), seq: (s.seekTarget?.seq ?? 0) + 1 },
+      currentTime: Math.max(0, time),
+    })),
+
+  setLoopSentenceIndex: (loopSentenceIndex) => set({ loopSentenceIndex }),
+  setShadowingPauseSec: (shadowingPauseSec) => set({ shadowingPauseSec }),
+  setAbLoop: (abLoop) => set({ abLoop }),
+  setSubtitleOverlayMode: (subtitleOverlayMode) => set({ subtitleOverlayMode }),
+
+  setSelectedModelId: (selectedModelId) => set({ selectedModelId }),
+  setSelectedLanguage: (selectedLanguage) => set({ selectedLanguage }),
+  setUseGpu: (useGpu) => set({ useGpu }),
+  setSegments: (segments) => set({ segments }),
+  appendSegment: (segment) =>
+    set((s) => ({ segments: [...s.segments, segment] })),
+  patchSegment: (segmentIndex, patch) =>
+    set((s) => ({
+      segments: s.segments.map((seg) =>
+        seg.segment_index === segmentIndex ? { ...seg, ...patch } : seg
+      ),
+    })),
+
+  setDecodedAudio: (decodedAudio) =>
+    set({
+      decodedAudio,
+      ...(decodedAudio === null
+        ? {
+            decodeStage: "idle",
+            decodeMessage: "",
+            decodeProgress: 0,
+            decodeError: null,
+          }
+        : {}),
+    }),
+
+  beginDecodeTask: (taskId) =>
+    set({
+      decodeTaskId: taskId,
+      decodeStage: "starting",
+      decodeMessage: "正在初始化音频解码...",
+      decodeProgress: 0.02,
+      decodeError: null,
+    }),
+
+  updateDecodeStatus: (taskId, stage, message, progress) =>
+    set((s) => {
+      if (s.decodeTaskId !== taskId) return s;
+      return {
+        decodeStage: stage,
+        decodeMessage: message,
+        decodeProgress: progress,
+        ...(stage === "cancelled" ? { decodeTaskId: null } : {}),
+      };
+    }),
+
+  completeDecodeTask: (fileHash, info) =>
+    set((s) => {
+      if (s.media?.file_hash !== fileHash) return s;
+      return {
+        decodedAudio: info,
+        decodeTaskId: null,
+        decodeStage: "done",
+        decodeMessage: "",
+        decodeProgress: 1,
+        decodeError: null,
+      };
+    }),
+
+  failDecodeTask: (taskId, message) =>
+    set((s) => {
+      if (s.decodeTaskId !== taskId) return s;
+      return {
+        decodeTaskId: null,
+        decodeStage: "error",
+        decodeMessage: "",
+        decodeError: message,
+      };
+    }),
+
+  beginAsrTask: (taskId) =>
+    set({
+      activeTaskId: taskId,
+      segments: [],
+      asrStage: "starting",
+      asrMessage: "正在初始化识别任务...",
+      asrProgress: 0.02,
+      asrError: null,
+      fromCache: false,
+      lastElapsedSec: null,
+      loopSentenceIndex: null,
+    }),
+
+  updateAsrStatus: (taskId, stage, message, progress) =>
+    set((s) => {
+      if (s.activeTaskId !== taskId) return s;
+      return {
+        asrStage: stage,
+        asrMessage: message,
+        asrProgress: progress,
+        ...(stage === "cancelled" ? { activeTaskId: null } : {}),
+      };
+    }),
+
+  completeAsrTask: (taskId, elapsedSec, fromCache) =>
+    set((s) => {
+      if (s.activeTaskId !== taskId) return s;
+      return {
+        activeTaskId: null,
+        asrStage: "done",
+        asrMessage: fromCache ? "已从本地缓存加载" : "识别完成",
+        asrProgress: 1,
+        fromCache,
+        lastElapsedSec: elapsedSec,
+      };
+    }),
+
+  failAsrTask: (taskId, message) =>
+    set((s) => {
+      if (s.activeTaskId !== taskId) return s;
+      return {
+        activeTaskId: null,
+        asrStage: "error",
+        asrMessage: "",
+        asrError: message,
+      };
+    }),
+
+  clearAsrState: () =>
+    set({
+      activeTaskId: null,
+      asrStage: "idle",
+      asrMessage: "",
+      asrProgress: 0,
+      asrError: null,
+      fromCache: false,
+      lastElapsedSec: null,
+    }),
+
+  setSearchQuery: (searchQuery) => set({ searchQuery }),
+  setBookmarkedOnly: (bookmarkedOnly) => set({ bookmarkedOnly }),
+  setAutoScroll: (autoScroll) => set({ autoScroll }),
+  setShowModelModal: (showModelModal) => set({ showModelModal }),
+  setShowShortcutsModal: (showShortcutsModal) => set({ showShortcutsModal }),
+
+  setModelsOverview: (modelsOverview) => set({ modelsOverview }),
+  updateDownloadProgress: (ev) =>
+    set((s) => {
+      const next = { ...s.downloadProgress };
+      if (ev.status === "done" || ev.status === "cancelled") {
+        delete next[ev.model_id];
+      } else {
+        next[ev.model_id] = ev;
+      }
+      return { downloadProgress: next };
+    }),
+}));

@@ -1,0 +1,82 @@
+pub mod asr;
+pub mod commands;
+pub mod db;
+pub mod media;
+pub mod models;
+
+use asr::AsrManager;
+use commands::AppState;
+use db::Database;
+use media::{audio_cache::AudioCacheManager, range_server::start_media_server};
+use models::{ModelDownloader, ModelRegistry};
+use std::sync::Arc;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "cine_lingo_lib=info,warn".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| dirs::data_local_dir().unwrap().join("CineLingo"));
+
+            std::fs::create_dir_all(&app_data_dir)?;
+            let db_path = app_data_dir.join("cinelingo.db");
+            let models_dir = app_data_dir.join("models");
+            let sherpa_runtime_dir = app_data_dir.join("sherpa-runtime");
+            let audio_cache_dir = app_data_dir.join("audio-cache");
+
+            let db = Arc::new(Database::open(&db_path)?);
+            let registry =
+                Arc::new(ModelRegistry::new(models_dir, sherpa_runtime_dir, Arc::clone(&db))?);
+            let downloader = Arc::new(ModelDownloader::new());
+            let audio_cache = Arc::new(AudioCacheManager::new(audio_cache_dir)?);
+            let asr = Arc::new(AsrManager::new());
+
+            let media_server = tauri::async_runtime::block_on(start_media_server())?;
+
+            app.manage(AppState {
+                media_server,
+                db,
+                registry,
+                downloader,
+                audio_cache,
+                asr,
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::open_media_file,
+            commands::get_recent_videos,
+            commands::save_playback_position,
+            commands::decode_media_audio,
+            commands::cancel_audio_decode,
+            commands::get_decoded_audio_info,
+            commands::delete_decoded_audio_cache,
+            commands::start_transcription,
+            commands::cancel_transcription,
+            commands::load_cached_transcript,
+            commands::update_segment,
+            commands::list_models,
+            commands::set_models_dir,
+            commands::reset_models_dir,
+            commands::set_mirror_enabled,
+            commands::download_model,
+            commands::cancel_model_download,
+            commands::delete_model,
+            commands::import_local_model,
+            commands::export_transcript,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running CineLingo");
+}

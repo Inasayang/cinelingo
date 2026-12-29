@@ -1,0 +1,5 @@
+[env]
+# Ensure MSVC compiles UTF-8 C/C++ sources (such as whisper.cpp) cleanly on Chinese/CJK Windows locales
+CL = "/utf-8"
+CFLAGS = "/utf-8"
+CXXFLAGS = "/utf-8"

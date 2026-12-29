@@ -1,0 +1,57 @@
+[package]
+name = "cine-lingo"
+version = "0.1.0"
+description = "Windows desktop language learning app with local video playback and offline Rust ASR (whisper-rs, SenseVoice-Small, Parakeet TDT v3 & Qwen3-ASR)"
+authors = ["CineLingo"]
+edition = "2021"
+
+[lib]
+name = "cine_lingo_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = "0.8"
+uuid = { version = "1", features = ["v4"] }
+blake3 = "1.5"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+futures-util = "0.3"
+symphonia = { version = "0.5", features = ["aac", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+rubato = "0.16"
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries", "directml", "ndarray"] }
+parakeet-rs = { version = "0.5.0", default-features = false, features = ["ort-defaults", "directml"] }
+ndarray = "0.17"
+rustfft = "6.2"
+libloading = "0.8"
+bzip2 = "0.5"
+tar = "0.4"
+whisper-rs = { version = "0.16", optional = true }
+thiserror = "2"
+anyhow = "1"
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[features]
+default = ["whisper", "cuda", "directml"]
+whisper = ["dep:whisper-rs"]
+cuda = ["whisper-rs?/cuda"]
+vulkan = ["whisper-rs?/vulkan"]
+directml = ["ort/directml", "parakeet-rs/directml"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

@@ -1,0 +1,199 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  AsrDoneEvent,
+  AsrErrorEvent,
+  AsrSegmentEvent,
+  AsrStatusEvent,
+  AudioDecodeDoneEvent,
+  AudioDecodeErrorEvent,
+  AudioDecodeStatusEvent,
+  DecodedAudioInfo,
+  ExportFormat,
+  ModelDownloadProgressEvent,
+  ModelsOverview,
+  OpenedMedia,
+  RecentVideo,
+  TranscribeRequest,
+  TranscriptSegment,
+} from "../types";
+
+export async function pickVideoFile(): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    title: "选择本地视频或音频文件",
+    filters: [
+      {
+        name: "视频与音频",
+        extensions: ["mp4", "webm", "mov", "m4v", "m4a", "mp3", "wav", "ogg", "flac", "mkv"],
+      },
+    ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickLocalModelPath(isDirectory: boolean): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: isDirectory,
+    title: isDirectory ? "选择 SenseVoice 模型目录" : "选择本地模型文件 (.bin / .onnx)",
+    filters: isDirectory
+      ? undefined
+      : [
+          {
+            name: "模型文件",
+            extensions: ["bin", "gguf", "onnx"],
+          },
+        ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickModelsDirectory(defaultPath?: string): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: true,
+    defaultPath,
+    title: "选择模型安装目录",
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickExportSavePath(
+  defaultName: string,
+  format: ExportFormat
+): Promise<string | null> {
+  const extMap: Record<ExportFormat, { name: string; ext: string }> = {
+    srt: { name: "SRT 字幕", ext: "srt" },
+    vtt: { name: "WebVTT 字幕", ext: "vtt" },
+    txt: { name: "纯文本字幕", ext: "txt" },
+    md: { name: "Markdown 学习笔记", ext: "md" },
+  };
+  const meta = extMap[format];
+  const baseName = defaultName.replace(/\.[^.]+$/, "");
+  const path = await save({
+    title: `导出为 ${meta.name}`,
+    defaultPath: `${baseName}.${meta.ext}`,
+    filters: [{ name: meta.name, extensions: [meta.ext] }],
+  });
+  return path ?? null;
+}
+
+export const api = {
+  openMediaFile: (filePath: string) =>
+    invoke<OpenedMedia>("open_media_file", { filePath }),
+
+  getRecentVideos: () => invoke<RecentVideo[]>("get_recent_videos"),
+
+  savePlaybackPosition: (fileHash: string, positionSec: number, durationSec?: number) =>
+    invoke<void>("save_playback_position", {
+      fileHash,
+      positionSec,
+      durationSec: durationSec ?? null,
+    }),
+
+  startTranscription: (req: TranscribeRequest) =>
+    invoke<string>("start_transcription", { req }),
+
+  cancelTranscription: () => invoke<void>("cancel_transcription"),
+
+  decodeMediaAudio: (filePath: string, fileHash: string, forceRedecode: boolean) =>
+    invoke<string>("decode_media_audio", { filePath, fileHash, forceRedecode }),
+
+  cancelAudioDecode: () => invoke<void>("cancel_audio_decode"),
+
+  getDecodedAudioInfo: (fileHash: string) =>
+    invoke<DecodedAudioInfo | null>("get_decoded_audio_info", { fileHash }),
+
+  deleteDecodedAudioCache: (fileHash: string) =>
+    invoke<void>("delete_decoded_audio_cache", { fileHash }),
+
+  loadCachedTranscript: (fileHash: string, modelId: string, language: string) =>
+    invoke<TranscriptSegment[] | null>("load_cached_transcript", {
+      fileHash,
+      modelId,
+      language,
+    }),
+
+  updateSegment: (params: {
+    fileHash: string;
+    modelId: string;
+    language: string;
+    segmentIndex: number;
+    text: string;
+    bookmarked: boolean;
+    note: string;
+  }) => invoke<void>("update_segment", params),
+
+  listModels: () => invoke<ModelsOverview>("list_models"),
+
+  setModelsDir: (dirPath: string) =>
+    invoke<ModelsOverview>("set_models_dir", { dirPath }),
+
+  resetModelsDir: () => invoke<ModelsOverview>("reset_models_dir"),
+
+  setMirrorEnabled: (enabled: boolean) =>
+    invoke<void>("set_mirror_enabled", { enabled }),
+
+  downloadModel: (modelId: string) =>
+    invoke<void>("download_model", { modelId }),
+
+  cancelModelDownload: (modelId: string) =>
+    invoke<void>("cancel_model_download", { modelId }),
+
+  deleteModel: (modelId: string) =>
+    invoke<void>("delete_model", { modelId }),
+
+  importLocalModel: (modelId: string, localPath: string) =>
+    invoke<void>("import_local_model", { modelId, localPath }),
+
+  exportTranscript: (
+    savePath: string,
+    format: ExportFormat,
+    title: string,
+    segments: TranscriptSegment[]
+  ) =>
+    invoke<void>("export_transcript", {
+      savePath,
+      format,
+      title,
+      segments,
+    }),
+};
+
+export const events = {
+  onAsrStatus: (cb: (payload: AsrStatusEvent) => void): Promise<UnlistenFn> =>
+    listen<AsrStatusEvent>("asr:status", (e) => cb(e.payload)),
+
+  onAsrSegment: (cb: (payload: AsrSegmentEvent) => void): Promise<UnlistenFn> =>
+    listen<AsrSegmentEvent>("asr:segment", (e) => cb(e.payload)),
+
+  onAsrDone: (cb: (payload: AsrDoneEvent) => void): Promise<UnlistenFn> =>
+    listen<AsrDoneEvent>("asr:done", (e) => cb(e.payload)),
+
+  onAsrError: (cb: (payload: AsrErrorEvent) => void): Promise<UnlistenFn> =>
+    listen<AsrErrorEvent>("asr:error", (e) => cb(e.payload)),
+
+  onAudioDecodeStatus: (
+    cb: (payload: AudioDecodeStatusEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<AudioDecodeStatusEvent>("audio:decode-status", (e) => cb(e.payload)),
+
+  onAudioDecodeDone: (
+    cb: (payload: AudioDecodeDoneEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<AudioDecodeDoneEvent>("audio:decode-done", (e) => cb(e.payload)),
+
+  onAudioDecodeError: (
+    cb: (payload: AudioDecodeErrorEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<AudioDecodeErrorEvent>("audio:decode-error", (e) => cb(e.payload)),
+
+  onModelDownloadProgress: (
+    cb: (payload: ModelDownloadProgressEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<ModelDownloadProgressEvent>("model:download-progress", (e) =>
+      cb(e.payload)
+    ),
+};

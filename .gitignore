@@ -1,0 +1,27 @@
+# Dependencies
+node_modules
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Build outputs
+dist
+dist-ssr
+src-tauri/target
+
+# Local logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# CUDA related files (added by user)
+*.cubin
+*.ptx
+
+# Whisper related files (added by user)
+.whisper
+
+# Python related files (added by user)
+.venv
+
+*.md
