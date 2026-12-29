@@ -9,6 +9,7 @@ import type {
   AudioDecodeDoneEvent,
   AudioDecodeErrorEvent,
   AudioDecodeStatusEvent,
+  CachedTranscriptMeta,
   DecodedAudioInfo,
   ExportFormat,
   ModelDownloadProgressEvent,
@@ -96,7 +97,16 @@ export const api = {
   startTranscription: (req: TranscribeRequest) =>
     invoke<string>("start_transcription", { req }),
 
+  pauseTranscription: () => invoke<void>("pause_transcription"),
+
+  resumeTranscription: () => invoke<void>("resume_transcription"),
+
   cancelTranscription: () => invoke<void>("cancel_transcription"),
+
+  getAsrGpuLoadLimit: () => invoke<number>("get_asr_gpu_load_limit"),
+
+  setAsrGpuLoadLimit: (percent: number) =>
+    invoke<number>("set_asr_gpu_load_limit", { percent }),
 
   decodeMediaAudio: (filePath: string, fileHash: string, forceRedecode: boolean) =>
     invoke<string>("decode_media_audio", { filePath, fileHash, forceRedecode }),
@@ -116,6 +126,15 @@ export const api = {
       language,
     }),
 
+  listVideoTranscripts: (fileHash: string) =>
+    invoke<CachedTranscriptMeta[]>("list_video_transcripts", { fileHash }),
+
+  deleteCachedTranscript: (fileHash: string, modelId: string, language: string) =>
+    invoke<boolean>("delete_cached_transcript", { fileHash, modelId, language }),
+
+  setVideoActiveModel: (fileHash: string, modelId: string, language: string) =>
+    invoke<void>("set_video_active_model", { fileHash, modelId, language }),
+
   updateSegment: (params: {
     fileHash: string;
     modelId: string;
@@ -132,9 +151,6 @@ export const api = {
     invoke<ModelsOverview>("set_models_dir", { dirPath }),
 
   resetModelsDir: () => invoke<ModelsOverview>("reset_models_dir"),
-
-  setMirrorEnabled: (enabled: boolean) =>
-    invoke<void>("set_mirror_enabled", { enabled }),
 
   downloadModel: (modelId: string) =>
     invoke<void>("download_model", { modelId }),

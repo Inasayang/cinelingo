@@ -21,10 +21,13 @@ export const App: React.FC = () => {
   const modelsOverview = useAppStore((s) => s.modelsOverview);
 
   const setMedia = useAppStore((s) => s.setMedia);
+  const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
+  const bumpCacheRefreshToken = useAppStore((s) => s.bumpCacheRefreshToken);
   const setRecentVideos = useAppStore((s) => s.setRecentVideos);
   const setModelsOverview = useAppStore((s) => s.setModelsOverview);
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
+  const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const setShowModelModal = useAppStore((s) => s.setShowModelModal);
   const setShowShortcutsModal = useAppStore((s) => s.setShowShortcutsModal);
   const appendSegment = useAppStore((s) => s.appendSegment);
@@ -44,12 +47,14 @@ export const App: React.FC = () => {
 
   const loadInitialData = useCallback(async () => {
     try {
-      const [overview, recents] = await Promise.all([
+      const [overview, recents, gpuLimit] = await Promise.all([
         api.listModels(),
         api.getRecentVideos(),
+        api.getAsrGpuLoadLimit().catch(() => 100),
       ]);
       setModelsOverview(overview);
       setRecentVideos(recents);
+      setGpuLoadLimitPercent(gpuLimit);
 
       // Prefer an already downloaded ASR model as default selection
       const downloadedAsr = overview.models.find((m) => !m.is_vad && m.downloaded);
@@ -59,7 +64,7 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error("Failed to initialize CineLingo:", err);
     }
-  }, [setModelsOverview, setRecentVideos, setSelectedModelId]);
+  }, [setGpuLoadLimitPercent, setModelsOverview, setRecentVideos, setSelectedModelId]);
 
   const openVideoPath = useCallback(
     async (filePath: string) => {
@@ -70,8 +75,11 @@ export const App: React.FC = () => {
       setMedia(opened);
       if (opened.last_model_id) {
         setSelectedModelId(opened.last_model_id);
-      }
-      if (opened.last_language) {
+        setSelectedLanguage(opened.last_language ?? "auto");
+      } else if (opened.cached_transcripts && opened.cached_transcripts.length > 0) {
+        setSelectedModelId(opened.cached_transcripts[0].model_id);
+        setSelectedLanguage(opened.cached_transcripts[0].language);
+      } else if (opened.last_language) {
         setSelectedLanguage(opened.last_language);
       }
       const recents = await api.getRecentVideos().catch(() => []);
@@ -94,6 +102,9 @@ export const App: React.FC = () => {
     const unlisteners: Promise<() => void>[] = [
       events.onAsrStatus((ev) => {
         updateAsrStatus(ev.task_id, ev.stage, ev.message, ev.progress);
+        if (ev.stage === "cancelled") {
+          bumpCacheRefreshToken();
+        }
       }),
       events.onAsrSegment((ev) => {
         if (useAppStore.getState().activeTaskId === ev.task_id) {
@@ -103,6 +114,17 @@ export const App: React.FC = () => {
       events.onAsrDone((ev) => {
         completeAsrTask(ev.task_id, ev.elapsed_sec, ev.from_cache);
         void api.getRecentVideos().then(setRecentVideos).catch(() => {});
+        const currentHash = useAppStore.getState().media?.file_hash;
+        if (currentHash) {
+          void api
+            .listVideoTranscripts(currentHash)
+            .then((list) => {
+              if (useAppStore.getState().media?.file_hash === currentHash) {
+                setCachedTranscripts(list);
+              }
+            })
+            .catch(() => {});
+        }
       }),
       events.onAsrError((ev) => {
         failAsrTask(ev.task_id, ev.message);
@@ -147,12 +169,14 @@ export const App: React.FC = () => {
     };
   }, [
     appendSegment,
+    bumpCacheRefreshToken,
     completeAsrTask,
     completeDecodeTask,
     failAsrTask,
     failDecodeTask,
     loadInitialData,
     openVideoPath,
+    setCachedTranscripts,
     setModelsOverview,
     setRecentVideos,
     updateAsrStatus,

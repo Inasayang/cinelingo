@@ -1,10 +1,19 @@
 use crate::asr::get_ort_env;
 use anyhow::{anyhow, Result};
 use ort::{
-    session::{builder::GraphOptimizationLevel, Session},
+    session::{
+        builder::{AutoDevicePolicy, GraphOptimizationLevel},
+        Session,
+    },
     value::Tensor,
 };
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 const SAMPLE_RATE: usize = 16_000;
 const WINDOW_SIZE: usize = 512; // 32ms at 16kHz
@@ -53,21 +62,32 @@ pub fn detect_speech_segments(
     samples_16k: &[f32],
     silero_model_path: Option<&Path>,
     config: &VadConfig,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<SpeechSegment>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("识别已取消"));
+    }
     if samples_16k.is_empty() {
         return Ok(Vec::new());
     }
 
     let raw_probs = match silero_model_path.filter(|p| p.exists()) {
-        Some(model_path) => match run_silero_probs(samples_16k, model_path) {
+        Some(model_path) => match run_silero_probs(samples_16k, model_path, cancel) {
             Ok(probs) => probs,
             Err(err) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(anyhow!("识别已取消"));
+                }
                 tracing::warn!("Silero VAD failed ({err}), falling back to energy VAD");
                 run_energy_probs(samples_16k)
             }
         },
         None => run_energy_probs(samples_16k),
     };
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("识别已取消"));
+    }
 
     let segments = probs_to_segments(&raw_probs, samples_16k, config);
     if segments.is_empty() {
@@ -77,13 +97,27 @@ pub fn detect_speech_segments(
     Ok(segments)
 }
 
-fn run_silero_probs(samples_16k: &[f32], model_path: &Path) -> Result<Vec<f32>> {
+fn run_silero_probs(
+    samples_16k: &[f32],
+    model_path: &Path,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<f32>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("识别已取消"));
+    }
+
     let env = get_ort_env()?;
     let mut session = Session::builder(env)
         .map_err(|e| anyhow!("{e}"))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .with_auto_device(AutoDevicePolicy::PreferCPU)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_optimization_level(GraphOptimizationLevel::Level1)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_disabled_optimizers("MatMulIntegerToFloatFusion")
         .map_err(|e| anyhow!("{e}"))?
         .with_intra_threads(2)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_inter_threads(1)
         .map_err(|e| anyhow!("{e}"))?
         .commit_from_file(model_path)
         .map_err(|e| anyhow!("加载 Silero VAD 模型失败: {e}"))?;
@@ -97,6 +131,10 @@ fn run_silero_probs(samples_16k: &[f32], model_path: &Path) -> Result<Vec<f32>> 
         let mut context = vec![0.0_f32; CONTEXT_SIZE_V5];
 
         for chunk in samples_16k.chunks(WINDOW_SIZE) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(anyhow!("识别已取消"));
+            }
+
             let mut input_vec = Vec::with_capacity(CONTEXT_SIZE_V5 + WINDOW_SIZE);
             input_vec.extend_from_slice(&context);
             input_vec.extend_from_slice(chunk);
@@ -120,12 +158,16 @@ fn run_silero_probs(samples_16k: &[f32], model_path: &Path) -> Result<Vec<f32>> 
                 ])
                 .map_err(|e| anyhow!("{e}"))?;
 
-            let (_, prob_slice) = outputs["output"]
+            let (_, prob_slice) = outputs
+                .get("output")
+                .ok_or_else(|| anyhow!("Silero VAD v5 输出缺少 'output' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
             probs.push(prob_slice.first().copied().unwrap_or(0.0));
 
-            let (_, next_state) = outputs["stateN"]
+            let (_, next_state) = outputs
+                .get("stateN")
+                .ok_or_else(|| anyhow!("Silero VAD v5 输出缺少 'stateN' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
             state_data.clear();
@@ -137,6 +179,10 @@ fn run_silero_probs(samples_16k: &[f32], model_path: &Path) -> Result<Vec<f32>> 
         let mut c_data = vec![0.0_f32; 2 * 1 * 64];
 
         for chunk in samples_16k.chunks(WINDOW_SIZE) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(anyhow!("识别已取消"));
+            }
+
             let mut input_vec = chunk.to_vec();
             if input_vec.len() < WINDOW_SIZE {
                 input_vec.resize(WINDOW_SIZE, 0.0);
@@ -159,18 +205,24 @@ fn run_silero_probs(samples_16k: &[f32], model_path: &Path) -> Result<Vec<f32>> 
                 ])
                 .map_err(|e| anyhow!("{e}"))?;
 
-            let (_, prob_slice) = outputs["output"]
+            let (_, prob_slice) = outputs
+                .get("output")
+                .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'output' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
             probs.push(prob_slice.first().copied().unwrap_or(0.0));
 
-            let (_, hn_slice) = outputs["hn"]
+            let (_, hn_slice) = outputs
+                .get("hn")
+                .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'hn' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
             h_data.clear();
             h_data.extend_from_slice(hn_slice);
 
-            let (_, cn_slice) = outputs["cn"]
+            let (_, cn_slice) = outputs
+                .get("cn")
+                .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'cn' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
             c_data.clear();
@@ -393,5 +445,13 @@ mod tests {
         split_long_segment(seg, &samples, 16_000 * 22, &mut out);
         assert!(out.len() >= 3);
         assert!((out[0].end_sec() - 18.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn test_detect_speech_segments_respects_cancel() {
+        let cancel = Arc::new(AtomicBool::new(true));
+        let samples = vec![0.1_f32; 16_000];
+        let res = detect_speech_segments(&samples, None, &VadConfig::default(), &cancel);
+        assert!(res.is_err());
     }
 }

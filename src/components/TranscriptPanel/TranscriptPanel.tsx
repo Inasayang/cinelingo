@@ -9,8 +9,10 @@ import {
   Download,
   Edit3,
   FileAudio,
+  Gauge,
   Languages,
   Loader2,
+  Pause,
   Play,
   RefreshCw,
   Repeat,
@@ -25,7 +27,9 @@ import {
 import { api, pickExportSavePath } from "../../services/tauri";
 import { useAppStore } from "../../stores/appStore";
 import {
+  GPU_LOAD_PRESETS,
   LANGUAGE_OPTIONS,
+  type CachedTranscriptMeta,
   type ExportFormat,
   type TranscriptSegment,
 } from "../../types";
@@ -36,6 +40,13 @@ import {
   formatBytes,
   formatTime,
 } from "../../utils/time";
+import {
+  findCachedTranscript,
+  formatLanguageShortLabel,
+  formatTranscriptTime,
+  getModelCachedLanguages,
+  resolveLanguageOnModelChange,
+} from "../../utils/transcript";
 
 export const TranscriptPanel: React.FC = () => {
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
@@ -48,6 +59,7 @@ export const TranscriptPanel: React.FC = () => {
   const selectedModelId = useAppStore((s) => s.selectedModelId);
   const selectedLanguage = useAppStore((s) => s.selectedLanguage);
   const useGpu = useAppStore((s) => s.useGpu);
+  const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const activeTaskId = useAppStore((s) => s.activeTaskId);
   const asrStage = useAppStore((s) => s.asrStage);
   const asrMessage = useAppStore((s) => s.asrMessage);
@@ -55,6 +67,10 @@ export const TranscriptPanel: React.FC = () => {
   const asrError = useAppStore((s) => s.asrError);
   const fromCache = useAppStore((s) => s.fromCache);
   const lastElapsedSec = useAppStore((s) => s.lastElapsedSec);
+  const cachedTranscripts = useAppStore((s) => s.cachedTranscripts);
+  const activeCachedMeta = useAppStore((s) => s.activeCachedMeta);
+  const isLoadingCache = useAppStore((s) => s.isLoadingCache);
+  const cacheRefreshToken = useAppStore((s) => s.cacheRefreshToken);
   const decodedAudio = useAppStore((s) => s.decodedAudio);
   const decodeTaskId = useAppStore((s) => s.decodeTaskId);
   const decodeMessage = useAppStore((s) => s.decodeMessage);
@@ -68,12 +84,15 @@ export const TranscriptPanel: React.FC = () => {
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
   const setUseGpu = useAppStore((s) => s.setUseGpu);
-  const setSegments = useAppStore((s) => s.setSegments);
+  const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
+  const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
+  const setIsLoadingCache = useAppStore((s) => s.setIsLoadingCache);
+  const applyCachedTranscript = useAppStore((s) => s.applyCachedTranscript);
+  const clearTranscriptForUncached = useAppStore((s) => s.clearTranscriptForUncached);
   const setDecodedAudio = useAppStore((s) => s.setDecodedAudio);
   const beginDecodeTask = useAppStore((s) => s.beginDecodeTask);
   const beginAsrTask = useAppStore((s) => s.beginAsrTask);
-  const clearAsrState = useAppStore((s) => s.clearAsrState);
   const requestSeek = useAppStore((s) => s.requestSeek);
   const setLoopSentenceIndex = useAppStore((s) => s.setLoopSentenceIndex);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
@@ -87,11 +106,22 @@ export const TranscriptPanel: React.FC = () => {
   const [noteDraft, setNoteDraft] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"regenerate" | "delete" | null>(
+    null
+  );
 
   const asrModels = useMemo(
     () => (modelsOverview?.models ?? []).filter((m) => !m.is_vad),
     [modelsOverview]
   );
+
+  const modelNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of asrModels) {
+      map.set(m.id, m.name);
+    }
+    return map;
+  }, [asrModels]);
 
   const asrModelsByCategory = useMemo(() => {
     const groups: { key: "small" | "medium" | "large"; label: string; items: typeof asrModels }[] = [
@@ -139,6 +169,26 @@ export const TranscriptPanel: React.FC = () => {
     overscan: 8,
   });
 
+  const isRunning = activeTaskId !== null;
+  const isPaused = isRunning && asrStage === "paused";
+  const isPausing = isRunning && asrStage === "pausing";
+  const isDecoding = decodeTaskId !== null;
+  const hasCustomGpuLimit = !GPU_LOAD_PRESETS.some(
+    (preset) => preset.value === gpuLoadLimitPercent
+  );
+  const bookmarkedCount = useMemo(
+    () => segments.filter((s) => s.bookmarked).length,
+    [segments]
+  );
+  const currentCachedMeta = useMemo(
+    () =>
+      findCachedTranscript(cachedTranscripts, selectedModelId, selectedLanguage) ??
+      activeCachedMeta,
+    [cachedTranscripts, selectedModelId, selectedLanguage, activeCachedMeta]
+  );
+  const hasCachedTranscript =
+    !isRunning && segments.length > 0 && (fromCache || currentCachedMeta !== null);
+
   // Auto-scroll to active segment
   useEffect(() => {
     if (!autoScroll || activeFilteredRow < 0) return;
@@ -153,26 +203,97 @@ export const TranscriptPanel: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [activeFilteredRow, autoScroll, rowVirtualizer]);
 
-  // When media, model, or language changes, check local SQLite cache automatically
+  // Reset transient panel UI state when switching videos
+  useEffect(() => {
+    setEditingIndex(null);
+    setNoteOpenIndex(null);
+    setConfirmAction(null);
+    setExportMenuOpen(false);
+  }, [media?.file_hash]);
+
+  // When media, model, language, or cacheRefreshToken changes, check local SQLite cache automatically
   useEffect(() => {
     if (!media || activeTaskId) return;
     let cancelled = false;
+    setIsLoadingCache(true);
     void api
       .loadCachedTranscript(media.file_hash, selectedModelId, selectedLanguage)
       .then((cached) => {
-        if (cancelled) return;
+        if (cancelled || useAppStore.getState().activeTaskId) return;
         if (cached && cached.length > 0) {
-          setSegments(cached);
+          const meta = findCachedTranscript(
+            useAppStore.getState().cachedTranscripts,
+            selectedModelId,
+            selectedLanguage
+          );
+          applyCachedTranscript(cached, meta);
+          void api
+            .setVideoActiveModel(media.file_hash, selectedModelId, selectedLanguage)
+            .catch(() => {});
         } else {
-          setSegments([]);
-          clearAsrState();
+          clearTranscriptForUncached();
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setIsLoadingCache(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [media?.file_hash, selectedModelId, selectedLanguage]);
+  }, [media?.file_hash, selectedModelId, selectedLanguage, cacheRefreshToken]);
+
+  const handleModelChange = (nextModelId: string) => {
+    setEditingIndex(null);
+    setNoteOpenIndex(null);
+    setConfirmAction(null);
+    const nextLang = resolveLanguageOnModelChange(
+      cachedTranscripts,
+      nextModelId,
+      selectedLanguage
+    );
+    setSelectedModelId(nextModelId);
+    if (nextLang !== selectedLanguage) {
+      setSelectedLanguage(nextLang);
+    }
+  };
+
+  const handleLanguageChange = (nextLang: string) => {
+    setEditingIndex(null);
+    setNoteOpenIndex(null);
+    setConfirmAction(null);
+    setSelectedLanguage(nextLang);
+  };
+
+  const handleSelectCachedPill = (meta: CachedTranscriptMeta) => {
+    if (isRunning) return;
+    setEditingIndex(null);
+    setNoteOpenIndex(null);
+    setConfirmAction(null);
+    setSelectedModelId(meta.model_id);
+    setSelectedLanguage(meta.language);
+  };
+
+  const handleDeleteCachedTranscript = async () => {
+    if (!media || isRunning) return;
+    try {
+      await api.deleteCachedTranscript(
+        media.file_hash,
+        selectedModelId,
+        selectedLanguage
+      );
+      const nextList = await api.listVideoTranscripts(media.file_hash);
+      setCachedTranscripts(nextList);
+      clearTranscriptForUncached();
+      setEditingIndex(null);
+      setNoteOpenIndex(null);
+      setConfirmAction(null);
+    } catch (err) {
+      useAppStore.setState({ asrError: String(err) });
+      setConfirmAction(null);
+    }
+  };
 
   const handleDecodeAudio = async (forceRedecode: boolean) => {
     if (!media) return;
@@ -202,8 +323,21 @@ export const TranscriptPanel: React.FC = () => {
     }
   };
 
+  const handleGpuLoadLimitChange = async (nextPercent: number) => {
+    setGpuLoadLimitPercent(nextPercent);
+    try {
+      const applied = await api.setAsrGpuLoadLimit(nextPercent);
+      if (typeof applied === "number" && !Number.isNaN(applied)) {
+        setGpuLoadLimitPercent(applied);
+      }
+    } catch (err) {
+      console.error("Failed to update GPU load limit:", err);
+    }
+  };
+
   const handleStartTranscribe = async (forceRetranscribe: boolean) => {
     if (!media) return;
+    setConfirmAction(null);
     if (selectedModel && !selectedModel.downloaded) {
       setShowModelModal(true);
       return;
@@ -216,10 +350,27 @@ export const TranscriptPanel: React.FC = () => {
         language: selectedLanguage,
         force_retranscribe: forceRetranscribe,
         use_gpu: useGpu,
+        gpu_load_limit_percent: gpuLoadLimitPercent,
       });
       beginAsrTask(taskId);
     } catch (err) {
       useAppStore.setState({ asrError: String(err) });
+    }
+  };
+
+  const handlePauseTranscribe = async () => {
+    try {
+      await api.pauseTranscription();
+    } catch (err) {
+      console.error("Failed to pause transcription:", err);
+    }
+  };
+
+  const handleResumeTranscribe = async () => {
+    try {
+      await api.resumeTranscription();
+    } catch (err) {
+      console.error("Failed to resume transcription:", err);
     }
   };
 
@@ -250,6 +401,12 @@ export const TranscriptPanel: React.FC = () => {
         bookmarked: nextBookmarked,
         note: nextNote,
       });
+      if (updates.bookmarked !== undefined) {
+        void api
+          .listVideoTranscripts(media.file_hash)
+          .then(setCachedTranscripts)
+          .catch(() => {});
+      }
     } catch (err) {
       console.error("Failed to save segment edit:", err);
     }
@@ -262,13 +419,6 @@ export const TranscriptPanel: React.FC = () => {
     if (!savePath) return;
     await api.exportTranscript(savePath, format, media.file_name, segments);
   };
-
-  const isRunning = activeTaskId !== null;
-  const isDecoding = decodeTaskId !== null;
-  const bookmarkedCount = useMemo(
-    () => segments.filter((s) => s.bookmarked).length,
-    [segments]
-  );
 
   return (
     <div className="flex h-full flex-col bg-zinc-950">
@@ -388,9 +538,11 @@ export const TranscriptPanel: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tracking-tight ${
-              isRunning
-                ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40"
-                : "bg-zinc-800 text-zinc-300"
+              isPaused || isPausing
+                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
+                : isRunning
+                  ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40"
+                  : "bg-zinc-800 text-zinc-300"
             }`}
           >
             2. 语音识别
@@ -400,18 +552,29 @@ export const TranscriptPanel: React.FC = () => {
           <select
             value={selectedModelId}
             disabled={isRunning}
-            onChange={(e) => setSelectedModelId(e.target.value)}
+            onChange={(e) => handleModelChange(e.target.value)}
             className="min-w-[200px] flex-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-100 outline-none transition focus:border-indigo-500 disabled:opacity-50"
             title="选择本地语音识别模型（按小/中/大模型分类）"
           >
             {asrModelsByCategory.map((group) => (
               <optgroup key={group.key} label={group.label}>
-                {group.items.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.downloaded ? "✓ " : "↓ "}
-                    {m.name} ({m.size_label} · {m.short_lang_hint})
-                  </option>
-                ))}
+                {group.items.map((m) => {
+                  const cachedLangs = getModelCachedLanguages(cachedTranscripts, m.id);
+                  const prefix =
+                    cachedLangs.length > 1
+                      ? `★ [已有${cachedLangs.length}份字幕] `
+                      : cachedLangs.length === 1
+                        ? "★ [已有字幕] "
+                        : m.downloaded
+                          ? "✓ "
+                          : "↓ ";
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {prefix}
+                      {m.name} ({m.size_label} · {m.short_lang_hint})
+                    </option>
+                  );
+                })}
               </optgroup>
             ))}
           </select>
@@ -420,15 +583,21 @@ export const TranscriptPanel: React.FC = () => {
           <select
             value={selectedLanguage}
             disabled={isRunning}
-            onChange={(e) => setSelectedLanguage(e.target.value)}
+            onChange={(e) => handleLanguageChange(e.target.value)}
             className="rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 outline-none transition focus:border-indigo-500 disabled:opacity-50"
             title="识别语言"
           >
-            {LANGUAGE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
+            {LANGUAGE_OPTIONS.map((opt) => {
+              const hasForLang =
+                findCachedTranscript(cachedTranscripts, selectedModelId, opt.value) !==
+                null;
+              return (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                  {hasForLang ? " · 已有字幕" : ""}
+                </option>
+              );
+            })}
           </select>
 
           {/* GPU / CPU acceleration toggle */}
@@ -451,40 +620,137 @@ export const TranscriptPanel: React.FC = () => {
             <span>{useGpu ? "GPU" : "CPU"}</span>
           </button>
 
-          {/* Start / Cancel button */}
-          {isRunning ? (
-            <button
-              onClick={handleCancelTranscribe}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600/90 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-red-500"
+          {/* Dynamic GPU Load Limit selector (adjustable live mid-transcription) */}
+          {useGpu && (
+            <div
+              title="GPU 占空比负载上限（支持识别中途实时调整，通过分片间休眠降低平均 GPU 占用与发热）"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+                gpuLoadLimitPercent < 100
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                  : "border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-zinc-600"
+              }`}
             >
-              <Square className="h-3.5 w-3.5 fill-current" />
-              停止识别
-            </button>
-          ) : (
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => handleStartTranscribe(false)}
-                disabled={!media || isDecoding}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+              <Gauge
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  gpuLoadLimitPercent < 100 ? "text-emerald-400" : "text-zinc-400"
+                }`}
+              />
+              <select
+                aria-label="GPU 负载上限"
+                value={gpuLoadLimitPercent}
+                onChange={(e) => void handleGpuLoadLimitChange(Number(e.target.value))}
+                className="cursor-pointer bg-transparent pr-0.5 text-xs font-medium text-inherit outline-none"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                {selectedModel && !selectedModel.downloaded
-                  ? "去下载模型"
-                  : segments.length > 0
-                    ? "识别 / 刷新"
-                    : "开始识别"}
-              </button>
-              {segments.length > 0 && (
+                {GPU_LOAD_PRESETS.map((preset) => (
+                  <option
+                    key={preset.value}
+                    value={preset.value}
+                    className="bg-zinc-900 text-zinc-100"
+                  >
+                    {preset.label}
+                  </option>
+                ))}
+                {hasCustomGpuLimit && (
+                  <option
+                    value={gpuLoadLimitPercent}
+                    className="bg-zinc-900 text-zinc-100"
+                  >
+                    {gpuLoadLimitPercent}% 自定义
+                  </option>
+                )}
+              </select>
+            </div>
+          )}
+
+          {/* Start / Pause / Resume / Cancel buttons */}
+          {isRunning ? (
+            <div className="flex items-center gap-1.5">
+              {isPaused ? (
                 <button
-                  onClick={() => handleStartTranscribe(true)}
-                  disabled={isDecoding}
-                  title="忽略缓存，使用当前模型重新识别"
-                  className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  type="button"
+                  onClick={() => void handleResumeTranscribe()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  继续
+                </button>
+              ) : isPausing ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-300 opacity-80"
+                >
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  暂停中...
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handlePauseTranscribe()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
+                >
+                  <Pause className="h-3.5 w-3.5" />
+                  暂停
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => void handleCancelTranscribe()}
+                title="停止并取消当前识别任务"
+                className="inline-flex items-center gap-1 rounded-lg bg-red-600/90 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-red-500"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                停止
+              </button>
             </div>
+          ) : selectedModel && !selectedModel.downloaded && !hasCachedTranscript ? (
+            <button
+              type="button"
+              onClick={() => setShowModelModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              去下载模型
+            </button>
+          ) : hasCachedTranscript ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedModel && !selectedModel.downloaded) {
+                    setShowModelModal(true);
+                    return;
+                  }
+                  setConfirmAction("regenerate");
+                }}
+                disabled={!media || isDecoding}
+                title="使用当前模型与语言重新生成字幕"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重新生成
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction("delete")}
+                disabled={!media || isDecoding}
+                title="删除该字幕"
+                aria-label="删除该字幕"
+                className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-400 transition hover:border-red-500/40 hover:bg-red-950/40 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleStartTranscribe(false)}
+              disabled={!media || isDecoding || isLoadingCache}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              生成字幕
+            </button>
           )}
         </div>
 
@@ -507,19 +773,154 @@ export const TranscriptPanel: React.FC = () => {
           </div>
         )}
 
+        {/* Quick-switch pills bar for all cached transcripts of this video */}
+        {media && cachedTranscripts.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5 text-[11px]">
+            <span className="shrink-0 text-zinc-400">已生成字幕：</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {cachedTranscripts.map((meta) => {
+                const isCurrent =
+                  meta.model_id === selectedModelId &&
+                  meta.language === selectedLanguage;
+                const modelName = modelNameById.get(meta.model_id) ?? meta.model_id;
+                return (
+                  <button
+                    key={`${meta.model_id}::${meta.language}`}
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => handleSelectCachedPill(meta)}
+                    title={
+                      meta.created_at
+                        ? `切换到 ${modelName} (${formatLanguageShortLabel(meta.language)}) · 生成于 ${formatTranscriptTime(meta.created_at)}`
+                        : `切换到 ${modelName} (${formatLanguageShortLabel(meta.language)})`
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isCurrent
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/20"
+                        : "border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
+                    }`}
+                  >
+                    {isCurrent && (
+                      <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                    )}
+                    <span>
+                      {modelName} · {formatLanguageShortLabel(meta.language)} ·{" "}
+                      {meta.segment_count}句
+                    </span>
+                    {meta.bookmarked_count > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-amber-300">
+                        <Bookmark className="h-2.5 w-2.5 fill-current" />
+                        <span>{meta.bookmarked_count}</span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Inline confirmation banner for regenerate / delete */}
+        {!isRunning && confirmAction === "regenerate" && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <span className="leading-relaxed">
+                确认使用「{selectedModel?.name ?? selectedModelId} ·{" "}
+                {formatLanguageShortLabel(selectedLanguage)}」重新生成字幕？将覆盖该组合当前缓存的{" "}
+                {segments.length} 句字幕
+                {bookmarkedCount > 0 ? `及 ${bookmarkedCount} 条收藏/笔记` : ""}
+                （不影响其他模型或语言版本）。
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmAction(null);
+                  void handleStartTranscribe(true);
+                }}
+                className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-amber-500"
+              >
+                确认重新生成
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!isRunning && confirmAction === "delete" && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <span className="leading-relaxed">
+                确认删除「{selectedModel?.name ?? selectedModelId} ·{" "}
+                {formatLanguageShortLabel(selectedLanguage)}」的本地字幕缓存？此操作不影响其他模型/语言的字幕及
+                16kHz 音频缓存。
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleDeleteCachedTranscript()}
+                className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-500"
+              >
+                确认删除
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Status / Progress / Error banner */}
         {isRunning && (
           <div className="mt-2.5">
-            <div className="mb-1 flex items-center justify-between text-xs text-indigo-300">
-              <span className="flex items-center gap-1.5">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {asrMessage || "正在识别..."}
+            <div
+              className={`mb-1 flex items-center justify-between gap-2 text-xs ${
+                isPaused || isPausing ? "text-amber-300" : "text-indigo-300"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {isPaused ? (
+                  <Pause className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                )}
+                <span className="truncate">
+                  {asrMessage || (isPaused ? "识别已暂停" : isPausing ? "正在暂停..." : "正在识别...")}
+                </span>
+                {isPaused && (
+                  <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200/90 ring-1 ring-amber-500/30">
+                    已暂停，GPU 算力已释放
+                  </span>
+                )}
               </span>
-              <span className="font-mono">{Math.round(asrProgress * 100)}%</span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                {!isPaused && !isPausing && useGpu && gpuLoadLimitPercent < 100 && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
+                    限流 {gpuLoadLimitPercent}%
+                  </span>
+                )}
+                <span className="font-mono">{Math.round(asrProgress * 100)}%</span>
+              </span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
               <div
-                className="h-full rounded-full bg-indigo-500 transition-all duration-200"
+                className={`h-full rounded-full transition-all duration-200 ${
+                  isPaused || isPausing ? "bg-amber-500" : "bg-indigo-500"
+                }`}
                 style={{ width: `${Math.max(4, Math.round(asrProgress * 100))}%` }}
               />
             </div>
@@ -540,22 +941,25 @@ export const TranscriptPanel: React.FC = () => {
           </div>
         )}
 
-        {!isRunning && !asrError && asrStage === "done" && segments.length > 0 && (
-          <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
-            <span>
-              {fromCache
-                ? `已从本地 SQLite 缓存秒开 · 共 ${segments.length} 句`
-                : `识别完成 · 共 ${segments.length} 句${
-                    lastElapsedSec !== null ? ` · 耗时 ${lastElapsedSec.toFixed(1)}s` : ""
-                  }`}
-            </span>
-            {selectedModel && (
-              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-300">
-                {selectedModel.name}
+        {!isRunning &&
+          !asrError &&
+          (hasCachedTranscript || (asrStage === "done" && segments.length > 0)) && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-200">
+              <span className="truncate">
+                {fromCache
+                  ? `✓ 已加载「${selectedModel?.name ?? selectedModelId} · ${formatLanguageShortLabel(selectedLanguage)}」本地字幕 · 共 ${segments.length} 句${
+                      currentCachedMeta?.created_at
+                        ? ` · 生成于 ${formatTranscriptTime(currentCachedMeta.created_at)}`
+                        : ""
+                    }`
+                  : `✓ 识别完成 · 共 ${segments.length} 句${
+                      lastElapsedSec !== null
+                        ? ` · 耗时 ${lastElapsedSec.toFixed(1)}s`
+                        : ""
+                    }`}
               </span>
-            )}
-          </div>
-        )}
+            </div>
+          )}
       </div>
 
       {/* Search, filter & export bar */}
@@ -629,21 +1033,74 @@ export const TranscriptPanel: React.FC = () => {
       <div className="relative flex-1 overflow-hidden">
         {filteredSegments.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-            <div className="text-sm font-medium text-zinc-300">
-              {!media
-                ? "请先在左侧打开一个本地视频"
-                : isRunning
-                  ? "正在解码并识别语音，识别结果将逐句实时显示..."
-                  : segments.length > 0
-                    ? "没有匹配的字幕结果"
-                    : "选择模型后点击「开始识别」"}
-            </div>
-            {media && !isRunning && segments.length === 0 && (
-              <p className="mt-2 max-w-xs text-xs leading-relaxed text-zinc-500">
-                支持 <span className="text-zinc-300">SenseVoice-Small (极速 / 中英日韩粤)</span> 与{" "}
-                <span className="text-zinc-300">whisper-rs large-v3-turbo (高精度 / 词级定位)</span>
-                ，识别结果自动缓存到本地 SQLite。
-              </p>
+            {isLoadingCache && segments.length === 0 ? (
+              <div className="inline-flex items-center gap-2 text-sm font-medium text-zinc-300">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                <span>正在加载缓存字幕...</span>
+              </div>
+            ) : !media ? (
+              <div className="text-sm font-medium text-zinc-300">
+                请先在左侧打开一个本地视频
+              </div>
+            ) : isPaused ? (
+              <div className="text-sm font-medium text-zinc-300">
+                识别已暂停，点击上方「继续」可从当前进度无缝恢复
+              </div>
+            ) : isRunning ? (
+              <div className="text-sm font-medium text-zinc-300">
+                正在解码并识别语音，识别结果将逐句实时显示...
+              </div>
+            ) : segments.length > 0 ? (
+              <div className="text-sm font-medium text-zinc-300">
+                没有匹配的字幕结果
+              </div>
+            ) : (
+              <>
+                <div className="text-sm font-medium text-zinc-200">
+                  「{selectedModel?.name ?? selectedModelId} ·{" "}
+                  {formatLanguageShortLabel(selectedLanguage)}」尚未为当前视频生成字幕
+                </div>
+                {cachedTranscripts.length > 0 ? (
+                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-zinc-400">
+                    当前视频已有 {cachedTranscripts.length}{" "}
+                    份其他模型/语言字幕，可点击上方胶囊直接切换查看，或为当前组合生成新字幕。
+                  </p>
+                ) : (
+                  <p className="mt-2 max-w-xs text-xs leading-relaxed text-zinc-500">
+                    支持{" "}
+                    <span className="text-zinc-300">
+                      SenseVoice-Small (极速 / 中英日韩粤)
+                    </span>{" "}
+                    与{" "}
+                    <span className="text-zinc-300">
+                      whisper-rs large-v3-turbo (高精度 / 词级定位)
+                    </span>
+                    ，识别结果按「模型 + 语言」独立缓存到本地 SQLite。
+                  </p>
+                )}
+                <div className="mt-4">
+                  {selectedModel && !selectedModel.downloaded ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowModelModal(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      去下载模型
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isDecoding}
+                      onClick={() => void handleStartTranscribe(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      立即生成字幕
+                    </button>
+                  )}
+                </div>
+              </>
             )}
           </div>
         ) : (

@@ -35,6 +35,15 @@ pub struct RecentVideo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedTranscriptMeta {
+    pub model_id: String,
+    pub language: String,
+    pub segment_count: usize,
+    pub bookmarked_count: usize,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecodedAudioInfo {
     pub file_hash: String,
     pub wav_path: String,
@@ -476,6 +485,66 @@ impl Database {
         )?;
         Ok(())
     }
+
+    pub fn list_video_transcripts(&self, file_hash: &str) -> Result<Vec<CachedTranscriptMeta>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT t.model_id,
+                    t.language,
+                    COUNT(s.id) AS segment_count,
+                    COALESCE(SUM(CASE WHEN s.bookmarked != 0 THEN 1 ELSE 0 END), 0) AS bookmarked_count,
+                    t.created_at
+             FROM transcripts t
+             LEFT JOIN segments s ON s.transcript_id = t.id
+             WHERE t.file_hash = ?1
+             GROUP BY t.id
+             ORDER BY t.created_at DESC, t.id DESC",
+        )?;
+
+        let rows = stmt.query_map(params![file_hash], |row| {
+            Ok(CachedTranscriptMeta {
+                model_id: row.get(0)?,
+                language: row.get(1)?,
+                segment_count: row.get::<_, i64>(2)?.max(0) as usize,
+                bookmarked_count: row.get::<_, i64>(3)?.max(0) as usize,
+                created_at: row.get(4)?,
+            })
+        })?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item?);
+        }
+        Ok(list)
+    }
+
+    pub fn delete_transcript(
+        &self,
+        file_hash: &str,
+        model_id: &str,
+        language: &str,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "DELETE FROM transcripts WHERE file_hash = ?1 AND model_id = ?2 AND language = ?3",
+            params![file_hash, model_id, language],
+        )?;
+        Ok(affected > 0)
+    }
+
+    pub fn set_video_active_model(
+        &self,
+        file_hash: &str,
+        model_id: &str,
+        language: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE videos SET last_model_id = ?1, last_language = ?2 WHERE file_hash = ?3",
+            params![model_id, language, file_hash],
+        )?;
+        Ok(())
+    }
 }
 
 fn query_cached_models(conn: &Connection, file_hash: &str) -> Result<Vec<String>> {
@@ -629,6 +698,176 @@ mod tests {
 
         db.delete_audio_cache("hash_abc").unwrap();
         assert!(db.get_audio_cache("hash_abc").unwrap().is_none());
+
+        drop(db);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_multi_model_and_multi_language_transcripts() {
+        let tmp = std::env::temp_dir().join(format!(
+            "cinelingo_multi_transcript_test_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&tmp).unwrap();
+        let hash = "multi_hash_001";
+        let path = "C:/demo/multi.mp4";
+
+        let segs_a_auto = vec![
+            StoredSegment {
+                segment_index: 0,
+                start: 0.0,
+                end: 1.5,
+                text: "Model A auto 0".into(),
+                language: Some("en".into()),
+                emotion: None,
+                event: None,
+                words: vec![],
+            },
+            StoredSegment {
+                segment_index: 1,
+                start: 1.6,
+                end: 3.0,
+                text: "Model A auto 1".into(),
+                language: Some("en".into()),
+                emotion: None,
+                event: None,
+                words: vec![],
+            },
+        ];
+        let segs_a_ja = vec![StoredSegment {
+            segment_index: 0,
+            start: 0.0,
+            end: 2.0,
+            text: "モデルA 日本語".into(),
+            language: Some("ja".into()),
+            emotion: None,
+            event: None,
+            words: vec![],
+        }];
+        let segs_b_auto = vec![
+            StoredSegment {
+                segment_index: 0,
+                start: 0.1,
+                end: 1.0,
+                text: "Model B auto 0".into(),
+                language: Some("en".into()),
+                emotion: None,
+                event: None,
+                words: vec![],
+            },
+            StoredSegment {
+                segment_index: 1,
+                start: 1.1,
+                end: 2.0,
+                text: "Model B auto 1".into(),
+                language: Some("en".into()),
+                emotion: None,
+                event: None,
+                words: vec![],
+            },
+            StoredSegment {
+                segment_index: 2,
+                start: 2.1,
+                end: 3.5,
+                text: "Model B auto 2".into(),
+                language: Some("en".into()),
+                emotion: None,
+                event: None,
+                words: vec![],
+            },
+        ];
+
+        db.save_transcript(hash, path, 60.0, "model-a", "auto", &segs_a_auto)
+            .unwrap();
+        db.save_transcript(hash, path, 60.0, "model-a", "ja", &segs_a_ja)
+            .unwrap();
+        db.save_transcript(hash, path, 60.0, "model-b", "auto", &segs_b_auto)
+            .unwrap();
+
+        db.update_segment(
+            hash,
+            "model-a",
+            "auto",
+            0,
+            "Model A auto 0 (edited)",
+            true,
+            "bookmarked note",
+        )
+        .unwrap();
+
+        let metas = db.list_video_transcripts(hash).unwrap();
+        assert_eq!(metas.len(), 3);
+
+        let meta_a_auto = metas
+            .iter()
+            .find(|m| m.model_id == "model-a" && m.language == "auto")
+            .unwrap();
+        assert_eq!(meta_a_auto.segment_count, 2);
+        assert_eq!(meta_a_auto.bookmarked_count, 1);
+
+        let meta_a_ja = metas
+            .iter()
+            .find(|m| m.model_id == "model-a" && m.language == "ja")
+            .unwrap();
+        assert_eq!(meta_a_ja.segment_count, 1);
+        assert_eq!(meta_a_ja.bookmarked_count, 0);
+
+        let meta_b_auto = metas
+            .iter()
+            .find(|m| m.model_id == "model-b" && m.language == "auto")
+            .unwrap();
+        assert_eq!(meta_b_auto.segment_count, 3);
+        assert_eq!(meta_b_auto.bookmarked_count, 0);
+
+        let loaded_a_auto = db.load_transcript(hash, "model-a", "auto").unwrap().unwrap();
+        assert_eq!(loaded_a_auto.len(), 2);
+        assert_eq!(loaded_a_auto[0].text, "Model A auto 0 (edited)");
+        assert!(loaded_a_auto[0].bookmarked);
+        assert_eq!(loaded_a_auto[0].note, "bookmarked note");
+        assert!(!loaded_a_auto[1].bookmarked);
+
+        let loaded_a_ja = db.load_transcript(hash, "model-a", "ja").unwrap().unwrap();
+        assert_eq!(loaded_a_ja.len(), 1);
+        assert_eq!(loaded_a_ja[0].text, "モデルA 日本語");
+        assert!(!loaded_a_ja[0].bookmarked);
+
+        let loaded_b_auto = db.load_transcript(hash, "model-b", "auto").unwrap().unwrap();
+        assert_eq!(loaded_b_auto.len(), 3);
+        assert_eq!(loaded_b_auto[2].text, "Model B auto 2");
+
+        assert!(db.delete_transcript(hash, "model-a", "ja").unwrap());
+        assert!(!db.delete_transcript(hash, "model-a", "ja").unwrap());
+        assert!(db.load_transcript(hash, "model-a", "ja").unwrap().is_none());
+
+        let remaining = db.list_video_transcripts(hash).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining
+            .iter()
+            .any(|m| m.model_id == "model-a" && m.language == "auto" && m.segment_count == 2 && m.bookmarked_count == 1));
+        assert!(remaining
+            .iter()
+            .any(|m| m.model_id == "model-b" && m.language == "auto" && m.segment_count == 3 && m.bookmarked_count == 0));
+
+        // Verify CASCADE removed orphaned child segments
+        let total_segments: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM segments", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(total_segments, 5);
+
+        // Verify set_video_active_model mutates last_model_id & last_language
+        db.set_video_active_model(hash, "model-a", "auto").unwrap();
+        let opened_a = db.upsert_video_opened(hash, path).unwrap();
+        assert_eq!(opened_a.last_model_id.as_deref(), Some("model-a"));
+        assert_eq!(opened_a.last_language.as_deref(), Some("auto"));
+
+        db.set_video_active_model(hash, "model-b", "auto").unwrap();
+        let opened_b = db.upsert_video_opened(hash, path).unwrap();
+        assert_eq!(opened_b.last_model_id.as_deref(), Some("model-b"));
+        assert_eq!(opened_b.last_language.as_deref(), Some("auto"));
 
         drop(db);
         let _ = std::fs::remove_file(&tmp);

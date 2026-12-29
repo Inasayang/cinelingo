@@ -40,7 +40,13 @@ pub fn run() {
                 Arc::new(ModelRegistry::new(models_dir, sherpa_runtime_dir, Arc::clone(&db))?);
             let downloader = Arc::new(ModelDownloader::new());
             let audio_cache = Arc::new(AudioCacheManager::new(audio_cache_dir)?);
-            let asr = Arc::new(AsrManager::new());
+            let saved_gpu_load_limit = db
+                .get_setting("asr_gpu_load_limit_percent")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(100);
+            let asr = Arc::new(AsrManager::new_with_gpu_load_limit(saved_gpu_load_limit));
 
             let media_server = tauri::async_runtime::block_on(start_media_server())?;
 
@@ -65,12 +71,18 @@ pub fn run() {
             commands::delete_decoded_audio_cache,
             commands::start_transcription,
             commands::cancel_transcription,
+            commands::pause_transcription,
+            commands::resume_transcription,
+            commands::get_asr_gpu_load_limit,
+            commands::set_asr_gpu_load_limit,
             commands::load_cached_transcript,
+            commands::list_video_transcripts,
+            commands::delete_cached_transcript,
+            commands::set_video_active_model,
             commands::update_segment,
             commands::list_models,
             commands::set_models_dir,
             commands::reset_models_dir,
-            commands::set_mirror_enabled,
             commands::download_model,
             commands::cancel_model_download,
             commands::delete_model,

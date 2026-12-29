@@ -1,12 +1,14 @@
 use crate::{
     asr::{AsrManager, TranscribeRequest, TranscriptSegment},
-    db::{compute_file_hash, Database, DecodedAudioInfo, RecentVideo},
+    db::{compute_file_hash, CachedTranscriptMeta, Database, DecodedAudioInfo, RecentVideo},
     media::{audio_cache::AudioCacheManager, range_server::MediaServerState},
     models::{ModelDownloader, ModelRegistry, ModelStatusDto},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::Arc};
 use tauri::{AppHandle, State};
+
+const SETTING_ASR_GPU_LOAD_LIMIT: &str = "asr_gpu_load_limit_percent";
 
 pub struct AppState {
     pub media_server: MediaServerState,
@@ -27,13 +29,13 @@ pub struct OpenedMedia {
     pub last_model_id: Option<String>,
     pub last_language: Option<String>,
     pub cached_models: Vec<String>,
+    pub cached_transcripts: Vec<CachedTranscriptMeta>,
     pub is_browser_friendly: bool,
     pub decoded_audio: Option<DecodedAudioInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelsOverview {
-    pub use_mirror: bool,
     pub models_dir: String,
     pub default_models_dir: String,
     pub is_custom_models_dir: bool,
@@ -81,6 +83,11 @@ pub async fn open_media_file(
         .get_valid_cache(&file_hash, &state.db)
         .map_err(|e| e.to_string())?;
 
+    let cached_transcripts = state
+        .db
+        .list_video_transcripts(&file_hash)
+        .map_err(|e| e.to_string())?;
+
     Ok(OpenedMedia {
         media_url,
         file_path,
@@ -90,6 +97,7 @@ pub async fn open_media_file(
         last_model_id: recent.last_model_id,
         last_language: recent.last_language,
         cached_models: recent.cached_models,
+        cached_transcripts,
         is_browser_friendly,
         decoded_audio,
     })
@@ -184,6 +192,34 @@ pub fn cancel_transcription(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+pub fn pause_transcription(app: AppHandle, state: State<'_, AppState>) {
+    let _ = state.asr.pause_current(&app);
+}
+
+#[tauri::command]
+pub fn resume_transcription(app: AppHandle, state: State<'_, AppState>) {
+    let _ = state.asr.resume_current(&app);
+}
+
+#[tauri::command]
+pub fn get_asr_gpu_load_limit(state: State<'_, AppState>) -> u8 {
+    state.asr.gpu_load_limit_percent()
+}
+
+#[tauri::command]
+pub fn set_asr_gpu_load_limit(
+    percent: u8,
+    state: State<'_, AppState>,
+) -> Result<u8, String> {
+    let clamped = state.asr.set_gpu_load_limit_percent(percent);
+    state
+        .db
+        .set_setting(SETTING_ASR_GPU_LOAD_LIMIT, &clamped.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(clamped)
+}
+
+#[tauri::command]
 pub fn load_cached_transcript(
     file_hash: String,
     model_id: String,
@@ -193,6 +229,43 @@ pub fn load_cached_transcript(
     state
         .db
         .load_transcript(&file_hash, &model_id, &language)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_video_transcripts(
+    file_hash: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<CachedTranscriptMeta>, String> {
+    state
+        .db
+        .list_video_transcripts(&file_hash)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_cached_transcript(
+    file_hash: String,
+    model_id: String,
+    language: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    state
+        .db
+        .delete_transcript(&file_hash, &model_id, &language)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_video_active_model(
+    file_hash: String,
+    model_id: String,
+    language: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .db
+        .set_video_active_model(&file_hash, &model_id, &language)
         .map_err(|e| e.to_string())
 }
 
@@ -225,7 +298,6 @@ pub fn update_segment(
 #[tauri::command]
 pub fn list_models(state: State<'_, AppState>) -> ModelsOverview {
     ModelsOverview {
-        use_mirror: state.registry.use_mirror(),
         models_dir: state.registry.base_dir().to_string_lossy().to_string(),
         default_models_dir: state.registry.default_dir().to_string_lossy().to_string(),
         is_custom_models_dir: state.registry.is_custom_base_dir(),
@@ -261,14 +333,6 @@ pub fn reset_models_dir(state: State<'_, AppState>) -> Result<ModelsOverview, St
         .reset_base_dir()
         .map_err(|e| e.to_string())?;
     Ok(list_models(state))
-}
-
-#[tauri::command]
-pub fn set_mirror_enabled(enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
-    state
-        .registry
-        .set_use_mirror(enabled)
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

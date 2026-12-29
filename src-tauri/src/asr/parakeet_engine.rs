@@ -1,5 +1,6 @@
 use crate::asr::{get_ort_env, AsrEngine, TranscribeSegmentResult, WordTimestamp};
 use anyhow::{anyhow, Result};
+use ort::session::builder::GraphOptimizationLevel;
 use parakeet_rs::{ExecutionConfig, ExecutionProvider, ParakeetTDT, TimestampMode, Transcriber};
 use std::{
     path::{Path, PathBuf},
@@ -11,7 +12,7 @@ use std::{
 
 pub struct ParakeetTdtEngine {
     model_dir: PathBuf,
-    model: ParakeetTDT,
+    model: Option<ParakeetTDT>,
     device_label: &'static str,
     using_gpu: bool,
 }
@@ -32,14 +33,17 @@ impl ParakeetTdtEngine {
         #[cfg(feature = "directml")]
         if use_gpu {
             let env = get_ort_env()?.clone();
-            // DirectML strictly requires disabling memory pattern & parallel execution
+            // DirectML strictly requires disabling memory pattern & parallel execution,
+            // and ORT 1.31 MatMulIntegerToFloatFusion crashes on dynamic-shape INT8 nodes
             let enc_cfg = ExecutionConfig::new()
                 .with_environment(env.clone())
                 .with_execution_provider(ExecutionProvider::DirectML)
                 .with_intra_threads(threads)
                 .with_inter_threads(1)
                 .with_custom_configure(|b| {
-                    Ok(b.with_memory_pattern(false)?
+                    Ok(b.with_optimization_level(GraphOptimizationLevel::Level1)?
+                        .with_disabled_optimizers("MatMulIntegerToFloatFusion")?
+                        .with_memory_pattern(false)?
                         .with_parallel_execution(false)?)
                 });
 
@@ -48,7 +52,11 @@ impl ParakeetTdtEngine {
                 .with_environment(env)
                 .with_execution_provider(ExecutionProvider::Cpu)
                 .with_intra_threads(threads.min(4))
-                .with_inter_threads(1);
+                .with_inter_threads(1)
+                .with_custom_configure(|b| {
+                    Ok(b.with_optimization_level(GraphOptimizationLevel::Level1)?
+                        .with_disabled_optimizers("MatMulIntegerToFloatFusion")?)
+                });
 
             match ParakeetTDT::from_pretrained_with_joint_config(
                 model_dir,
@@ -62,7 +70,7 @@ impl ParakeetTdtEngine {
                     );
                     return Ok(Self {
                         model_dir: model_dir.to_path_buf(),
-                        model,
+                        model: Some(model),
                         device_label: "GPU · DirectML",
                         using_gpu: true,
                     });
@@ -74,6 +82,8 @@ impl ParakeetTdtEngine {
                 }
             }
         }
+        #[cfg(not(feature = "directml"))]
+        let _ = use_gpu;
 
         let model = load_cpu_model(model_dir, threads)?;
         tracing::info!(
@@ -82,18 +92,20 @@ impl ParakeetTdtEngine {
         );
         Ok(Self {
             model_dir: model_dir.to_path_buf(),
-            model,
+            model: Some(model),
             device_label: "CPU",
             using_gpu: false,
         })
     }
 
     fn fallback_to_cpu(&mut self) -> Result<()> {
+        self.model = None;
+        self.using_gpu = false;
         let threads = std::thread::available_parallelism()
             .map(|n| (n.get() / 2).clamp(2, 8))
             .unwrap_or(4);
-        self.model = load_cpu_model(&self.model_dir, threads)?;
-        self.using_gpu = false;
+        let cpu_model = load_cpu_model(&self.model_dir, threads)?;
+        self.model = Some(cpu_model);
         self.device_label = "CPU · 自动回退";
         Ok(())
     }
@@ -105,7 +117,11 @@ fn load_cpu_model(model_dir: &Path, threads: usize) -> Result<ParakeetTDT> {
         .with_environment(env)
         .with_execution_provider(ExecutionProvider::Cpu)
         .with_intra_threads(threads)
-        .with_inter_threads(1);
+        .with_inter_threads(1)
+        .with_custom_configure(|b| {
+            Ok(b.with_optimization_level(GraphOptimizationLevel::Level1)?
+                .with_disabled_optimizers("MatMulIntegerToFloatFusion")?)
+        });
     ParakeetTDT::from_pretrained_with_joint_config(model_dir, Some(cfg.clone()), Some(cfg))
         .map_err(|e| anyhow!("加载 Parakeet TDT (CPU) 失败: {e}"))
 }
@@ -113,6 +129,10 @@ fn load_cpu_model(model_dir: &Path, threads: usize) -> Result<ParakeetTDT> {
 impl AsrEngine for ParakeetTdtEngine {
     fn device_label(&self) -> &str {
         self.device_label
+    }
+
+    fn is_using_gpu(&self) -> bool {
+        self.using_gpu
     }
 
     fn transcribe_chunk(
@@ -129,23 +149,50 @@ impl AsrEngine for ParakeetTdtEngine {
             return Ok(Vec::new());
         }
 
-        let result = match self
-            .model
-            .transcribe_samples(samples_16k.to_vec(), 16_000, 1, Some(TimestampMode::Words))
-        {
-            Ok(res) => res,
-            Err(err) if self.using_gpu => {
-                // DirectML can fail at runtime on dynamic Reshape (`node_view`) in Conformer INT8 graphs;
-                // transparently switch to CPU (still ~15-25x realtime on desktop CPU) and retry seamlessly.
-                tracing::warn!(
-                    "Parakeet TDT DirectML runtime failed ({err}), automatically falling back to CPU"
-                );
-                self.fallback_to_cpu()?;
-                self.model
-                    .transcribe_samples(samples_16k.to_vec(), 16_000, 1, Some(TimestampMode::Words))
-                    .map_err(|e| anyhow!("Parakeet TDT 推理失败: {e}"))?
+        let clean_samples: Vec<f32> = samples_16k
+            .iter()
+            .map(|&s| if s.is_finite() { s } else { 0.0 })
+            .collect();
+
+        let result = if self.using_gpu {
+            let first_try = {
+                let model = self
+                    .model
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("Parakeet TDT 模型未初始化"))?;
+                model.transcribe_samples(
+                    clean_samples.clone(),
+                    16_000,
+                    1,
+                    Some(TimestampMode::Words),
+                )
+            };
+            match first_try {
+                Ok(res) => res,
+                Err(err) => {
+                    // DirectML can fail at runtime on dynamic Reshape (`node_view`) in Conformer INT8 graphs;
+                    // transparently switch to CPU (still ~15-25x realtime on desktop CPU) and retry seamlessly.
+                    tracing::warn!(
+                        "Parakeet TDT DirectML runtime failed ({err}), automatically falling back to CPU"
+                    );
+                    self.fallback_to_cpu()?;
+                    let model = self
+                        .model
+                        .as_mut()
+                        .ok_or_else(|| anyhow!("Parakeet TDT CPU 模型未初始化"))?;
+                    model
+                        .transcribe_samples(clean_samples, 16_000, 1, Some(TimestampMode::Words))
+                        .map_err(|e| anyhow!("Parakeet TDT 推理失败: {e}"))?
+                }
             }
-            Err(err) => return Err(anyhow!("Parakeet TDT 推理失败: {err}")),
+        } else {
+            let model = self
+                .model
+                .as_mut()
+                .ok_or_else(|| anyhow!("Parakeet TDT 模型未初始化"))?;
+            model
+                .transcribe_samples(clean_samples, 16_000, 1, Some(TimestampMode::Words))
+                .map_err(|e| anyhow!("Parakeet TDT 推理失败: {e}"))?
         };
 
         if cancel.load(Ordering::Relaxed) {

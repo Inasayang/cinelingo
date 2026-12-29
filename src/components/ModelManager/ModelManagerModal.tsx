@@ -5,7 +5,6 @@ import {
   Download,
   FolderCog,
   FolderInput,
-  Globe,
   HardDrive,
   Languages,
   Loader2,
@@ -106,12 +105,6 @@ export const ModelManagerModal: React.FC = () => {
     } catch (err) {
       setErrorMsg(String(err));
     }
-  };
-
-  const handleToggleMirror = async () => {
-    setErrorMsg(null);
-    await api.setMirrorEnabled(!overview.use_mirror);
-    await refreshModels();
   };
 
   const handleDownload = async (modelId: string) => {
@@ -302,7 +295,7 @@ export const ModelManagerModal: React.FC = () => {
 
         {dl?.status === "error" && dl.error && (
           <div className="mt-2 rounded bg-red-950/50 px-2.5 py-1.5 text-xs text-red-300">
-            下载失败：{dl.error}（支持断点续传，可切换镜像后重试）
+            下载失败：{dl.error}（支持断点续传，可稍后重试或使用本地导入）
           </div>
         )}
       </div>
@@ -333,8 +326,8 @@ export const ModelManagerModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Custom installation directory + Mirror toggle */}
-        <div className="space-y-2.5 border-b border-zinc-800/80 bg-zinc-950/60 px-5 py-3 text-xs">
+        {/* Custom installation directory */}
+        <div className="space-y-2 border-b border-zinc-800/80 bg-zinc-950/60 px-5 py-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2 text-zinc-300">
               <HardDrive className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
@@ -380,21 +373,8 @@ export const ModelManagerModal: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-500">
-              新下载的模型将保存到上述目录；更改目录不会删除旧目录中的文件，若目标目录已有模型将自动识别。
-            </span>
-            <button
-              onClick={() => void handleToggleMirror()}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 transition ${
-                overview.use_mirror
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                  : "border-zinc-700 bg-zinc-900 text-zinc-300"
-              }`}
-            >
-              <Globe className="h-3.5 w-3.5" />
-              {overview.use_mirror ? "下载源：国内镜像 (hf-mirror.com)" : "下载源：HuggingFace 官方"}
-            </button>
+          <div className="text-[11px] text-zinc-500">
+            新下载的模型将从 HuggingFace 官方源保存到上述目录；更改目录不会删除旧目录中的文件，若目标目录已有模型将自动识别。
           </div>
         </div>
 

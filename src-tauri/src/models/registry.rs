@@ -452,27 +452,11 @@ impl ModelRegistry {
         self.models.iter().find(|m| m.id == model_id)
     }
 
-    pub fn use_mirror(&self) -> bool {
-        self.db
-            .get_setting("use_hf_mirror")
-            .ok()
-            .flatten()
-            .map(|v| v == "true")
-            .unwrap_or(true)
-    }
-
-    pub fn set_use_mirror(&self, enabled: bool) -> Result<()> {
-        self.db
-            .set_setting("use_hf_mirror", if enabled { "true" } else { "false" })
-    }
-
     pub fn build_download_url(&self, spec: &ModelFileSpec) -> String {
-        let host = if self.use_mirror() {
-            "https://hf-mirror.com"
-        } else {
-            "https://huggingface.co"
-        };
-        format!("{}/{}/resolve/main/{}", host, spec.hf_repo, spec.hf_path)
+        format!(
+            "https://huggingface.co/{}/resolve/main/{}",
+            spec.hf_repo, spec.hf_path
+        )
     }
 
     pub fn get_custom_path(&self, model_id: &str) -> Option<PathBuf> {

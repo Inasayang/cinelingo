@@ -56,6 +56,14 @@ export interface AudioDecodeErrorEvent {
   message: string;
 }
 
+export interface CachedTranscriptMeta {
+  model_id: string;
+  language: string;
+  segment_count: number;
+  bookmarked_count: number;
+  created_at: string;
+}
+
 export interface OpenedMedia {
   media_url: string;
   file_path: string;
@@ -65,6 +73,7 @@ export interface OpenedMedia {
   last_model_id?: string | null;
   last_language?: string | null;
   cached_models: string[];
+  cached_transcripts: CachedTranscriptMeta[];
   is_browser_friendly: boolean;
   decoded_audio?: DecodedAudioInfo | null;
 }
@@ -103,7 +112,6 @@ export interface ModelStatusDto {
 }
 
 export interface ModelsOverview {
-  use_mirror: boolean;
   models_dir: string;
   default_models_dir: string;
   is_custom_models_dir: boolean;
@@ -120,11 +128,21 @@ export interface TranscribeRequest {
   language: string;
   force_retranscribe: boolean;
   use_gpu: boolean;
+  gpu_load_limit_percent?: number;
 }
 
 export interface AsrStatusEvent {
   task_id: string;
-  stage: "decoding" | "vad" | "loading_model" | "transcribing" | "done" | "cancelled" | string;
+  stage:
+    | "decoding"
+    | "vad"
+    | "loading_model"
+    | "transcribing"
+    | "pausing"
+    | "paused"
+    | "done"
+    | "cancelled"
+    | string;
   message: string;
   progress: number;
 }
@@ -173,3 +191,10 @@ export const LANGUAGE_OPTIONS = [
 ] as const;
 
 export const PLAYBACK_RATES = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
+
+export const GPU_LOAD_PRESETS = [
+  { value: 100, label: "100% 全速", shortLabel: "100%", desc: "全速识别（最高效率）" },
+  { value: 75, label: "75% 均衡", shortLabel: "75%", desc: "边看视频边识别更流畅" },
+  { value: 50, label: "50% 节能", shortLabel: "50%", desc: "显著降低 GPU 占用与发热噪音" },
+  { value: 25, label: "25% 后台", shortLabel: "25%", desc: "后台低占用运行" },
+] as const;

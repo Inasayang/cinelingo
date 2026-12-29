@@ -284,6 +284,8 @@ async fn download_model_files(
     Ok(())
 }
 
+const SHERPA_RUNTIME_VERSION: &str = "v2.0.4";
+
 async fn ensure_sherpa_runtime(
     app: &AppHandle,
     client: &reqwest::Client,
@@ -292,25 +294,30 @@ async fn ensure_sherpa_runtime(
     cancel: &Arc<AtomicBool>,
 ) -> Result<()> {
     let runtime_dir = registry.sherpa_runtime_dir().to_path_buf();
-    if runtime_dir.join("sherpa-onnx-c-api.dll").exists()
-        && runtime_dir.join("onnxruntime.dll").exists()
-    {
+    let c_api_ok = fs::metadata(runtime_dir.join("sherpa-onnx-c-api.dll"))
+        .await
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false);
+    let ort_ok = fs::metadata(runtime_dir.join("onnxruntime.dll"))
+        .await
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false);
+    let version_ok = fs::read_to_string(runtime_dir.join(".version"))
+        .await
+        .map(|s| s.trim() == SHERPA_RUNTIME_VERSION)
+        .unwrap_or(false);
+    if c_api_ok && ort_ok && version_ok {
         return Ok(());
     }
 
     fs::create_dir_all(&runtime_dir).await?;
-    let archive_name = "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts-lib.tar.bz2";
-    let github_url = format!(
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/{archive_name}"
+    let archive_name = format!(
+        "sherpa-onnx-{SHERPA_RUNTIME_VERSION}-win-x64-shared-MD-Release-no-tts-lib.tar.bz2"
     );
-    let urls: Vec<String> = if registry.use_mirror() {
-        vec![
-            format!("https://gh-proxy.com/{github_url}"),
-            github_url,
-        ]
-    } else {
-        vec![github_url]
-    };
+    let github_url = format!(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/{SHERPA_RUNTIME_VERSION}/{archive_name}"
+    );
+    let urls = vec![github_url];
 
     let archive_path = runtime_dir.join(format!("{archive_name}.part"));
     let mut last_err: Option<anyhow::Error> = None;
@@ -390,20 +397,84 @@ async fn ensure_sherpa_runtime(
     let archive_clone = archive_path.clone();
     let runtime_clone = runtime_dir.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        use std::io::Write as _;
+
         let tar_file = std::fs::File::open(&archive_clone)?;
         let decoder = bzip2::read::BzDecoder::new(tar_file);
         let mut archive = tar::Archive::new(decoder);
         for entry in archive.entries()? {
             let mut entry = entry?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
             let path = entry.path()?.into_owned();
             if path.extension().and_then(|e| e.to_str()) == Some("dll") {
                 if let Some(fname) = path.file_name() {
                     let dest = runtime_clone.join(fname);
-                    let mut out = std::fs::File::create(&dest)?;
-                    std::io::copy(&mut entry, &mut out)?;
+                    let mut tmp_name = fname.to_os_string();
+                    tmp_name.push(".tmp");
+                    let tmp_dest = runtime_clone.join(tmp_name);
+
+                    let copy_res = (|| -> Result<u64> {
+                        let mut out = std::fs::File::create(&tmp_dest)?;
+                        let written = std::io::copy(&mut entry, &mut out)?;
+                        out.flush()?;
+                        Ok(written)
+                    })();
+                    let written = match copy_res {
+                        Ok(n) => n,
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&tmp_dest);
+                            return Err(e);
+                        }
+                    };
+
+                    let actual_len = std::fs::metadata(&tmp_dest)
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    if written == 0 || actual_len == 0 {
+                        let _ = std::fs::remove_file(&tmp_dest);
+                        return Err(anyhow!(
+                            "解压 sherpa-onnx 运行库文件 `{}` 得到空文件",
+                            fname.to_string_lossy()
+                        ));
+                    }
+
+                    if dest.exists() {
+                        if let Err(e) = std::fs::remove_file(&dest) {
+                            let _ = std::fs::remove_file(&tmp_dest);
+                            return Err(e).with_context(|| {
+                                format!(
+                                    "无法替换旧运行库文件 `{}`（可能正被占用，请重启应用后重试）",
+                                    dest.display()
+                                )
+                            });
+                        }
+                    }
+                    if let Err(e) = std::fs::rename(&tmp_dest, &dest) {
+                        let _ = std::fs::remove_file(&tmp_dest);
+                        return Err(e).with_context(|| {
+                            format!("重命名运行库文件 `{}` 失败", dest.display())
+                        });
+                    }
                 }
             }
         }
+
+        for required in ["sherpa-onnx-c-api.dll", "onnxruntime.dll"] {
+            let p = runtime_clone.join(required);
+            let ok = std::fs::metadata(&p)
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false);
+            if !ok {
+                return Err(anyhow!(
+                    "解压后的 sherpa-onnx 运行库缺少关键文件 `{required}`"
+                ));
+            }
+        }
+
+        std::fs::write(runtime_clone.join(".version"), SHERPA_RUNTIME_VERSION)
+            .context("写入 sherpa-onnx 运行库版本标记失败")?;
         let _ = std::fs::remove_file(&archive_clone);
         Ok(())
     })

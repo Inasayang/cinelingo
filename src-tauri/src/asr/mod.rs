@@ -15,26 +15,24 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
-static ORT_ENV: OnceLock<Environment> = OnceLock::new();
+static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
 
 pub fn get_ort_env() -> Result<&'static Environment> {
-    if let Some(env) = ORT_ENV.get() {
-        return Ok(env);
-    }
-    let env = ort::init()
-        .with_name("CineLingo")
-        .build()
-        .map_err(|e| anyhow!("初始化 ONNX Runtime 环境失败: {e}"))?;
-    let _ = ORT_ENV.set(env);
-    Ok(ORT_ENV.get().expect("ORT_ENV initialized"))
+    let res = ORT_ENV.get_or_init(|| {
+        ort::init()
+            .with_name("CineLingo")
+            .build()
+            .map_err(|e| format!("初始化 ONNX Runtime 环境失败: {e}"))
+    });
+    res.as_ref().map_err(|msg| anyhow!("{msg}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -92,6 +90,8 @@ pub struct TranscribeRequest {
     pub force_retranscribe: bool,
     #[serde(default = "default_use_gpu")]
     pub use_gpu: bool,
+    #[serde(default)]
+    pub gpu_load_limit_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,6 +134,184 @@ pub trait AsrEngine: Send {
     fn device_label(&self) -> &str {
         "CPU"
     }
+
+    fn is_using_gpu(&self) -> bool {
+        false
+    }
+}
+
+pub fn compute_throttle_sleep(infer_elapsed: Duration, load_limit_percent: u8) -> Duration {
+    let p = load_limit_percent.clamp(10, 100);
+    if p >= 100 || infer_elapsed.is_zero() {
+        return Duration::ZERO;
+    }
+    let secs = (infer_elapsed.as_secs_f64() * (100 - p) as f64 / p as f64).min(15.0);
+    Duration::from_secs_f64(secs)
+}
+
+struct PauseState {
+    paused: bool,
+    waiting: bool,
+}
+
+pub struct TaskControl {
+    cancel: Arc<AtomicBool>,
+    pause_state: Mutex<PauseState>,
+    condvar: Condvar,
+    last_progress_bits: AtomicU64,
+    status_emit_lock: Mutex<()>,
+}
+
+impl TaskControl {
+    pub fn new() -> Self {
+        Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            pause_state: Mutex::new(PauseState {
+                paused: false,
+                waiting: false,
+            }),
+            condvar: Condvar::new(),
+            last_progress_bits: AtomicU64::new(0.0_f64.to_bits()),
+            status_emit_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn cancel_flag(&self) -> &Arc<AtomicBool> {
+        &self.cancel
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.pause_state.lock().unwrap().paused
+    }
+
+    pub fn set_progress(&self, progress: f64) {
+        self.last_progress_bits
+            .store(progress.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn progress(&self) -> f64 {
+        f64::from_bits(self.last_progress_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn request_cancel(&self) {
+        let mut state = self.pause_state.lock().unwrap();
+        self.cancel.store(true, Ordering::SeqCst);
+        state.paused = false;
+        self.condvar.notify_all();
+    }
+
+    pub fn request_pause(&self) -> bool {
+        let mut state = self.pause_state.lock().unwrap();
+        if self.is_cancelled() || state.paused {
+            return false;
+        }
+        state.paused = true;
+        self.condvar.notify_all();
+        true
+    }
+
+    pub fn request_resume(&self) -> bool {
+        self.request_resume_inner().is_some()
+    }
+
+    fn request_resume_inner(&self) -> Option<bool> {
+        let mut state = self.pause_state.lock().unwrap();
+        if !state.paused {
+            return None;
+        }
+        let was_waiting = state.waiting;
+        state.paused = false;
+        self.condvar.notify_all();
+        Some(was_waiting)
+    }
+
+    pub fn notify_throttle_changed(&self) {
+        let _guard = self.pause_state.lock().unwrap();
+        self.condvar.notify_all();
+    }
+
+    fn lock_status_emit(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.status_emit_lock.lock().unwrap()
+    }
+
+    pub fn wait_if_paused(
+        &self,
+        mut on_pause_entered: impl FnMut(),
+        mut on_resumed: impl FnMut(),
+    ) -> Option<Duration> {
+        if self.is_cancelled() {
+            return None;
+        }
+
+        let should_wait = {
+            let mut state = self.pause_state.lock().unwrap();
+            if !state.paused || self.is_cancelled() {
+                false
+            } else {
+                state.waiting = true;
+                true
+            }
+        };
+
+        if !should_wait {
+            return if self.is_cancelled() {
+                None
+            } else {
+                Some(Duration::ZERO)
+            };
+        }
+
+        let pause_started = Instant::now();
+        on_pause_entered();
+
+        {
+            let mut state = self.pause_state.lock().unwrap();
+            while state.paused && !self.is_cancelled() {
+                state = self.condvar.wait(state).unwrap();
+            }
+            state.waiting = false;
+        }
+
+        if self.is_cancelled() {
+            return None;
+        }
+
+        let paused_duration = pause_started.elapsed();
+        on_resumed();
+        Some(paused_duration)
+    }
+
+    pub fn wait_throttle(&self, infer_elapsed: Duration, load_limit: &Arc<AtomicU8>) -> bool {
+        let sleep_start = Instant::now();
+        let mut state = self.pause_state.lock().unwrap();
+        loop {
+            if self.is_cancelled() {
+                return false;
+            }
+            if state.paused {
+                return true;
+            }
+            let limit = load_limit.load(Ordering::Relaxed);
+            let target = compute_throttle_sleep(infer_elapsed, limit);
+            let elapsed = sleep_start.elapsed();
+            if elapsed >= target {
+                return true;
+            }
+            let remaining = target - elapsed;
+            let (guard, _) = self.condvar.wait_timeout(state, remaining).unwrap();
+            state = guard;
+        }
+    }
+}
+
+impl Default for TaskControl {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 struct CachedEngine {
@@ -143,25 +321,128 @@ struct CachedEngine {
     engine: Box<dyn AsrEngine>,
 }
 
+struct ActiveTask {
+    task_id: String,
+    control: Arc<TaskControl>,
+}
+
+struct ActiveTaskCleanupGuard {
+    active_task: Arc<Mutex<Option<ActiveTask>>>,
+    task_id: String,
+}
+
+impl Drop for ActiveTaskCleanupGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.active_task.lock() {
+            if guard.as_ref().is_some_and(|t| t.task_id == self.task_id) {
+                *guard = None;
+            }
+        }
+    }
+}
+
 pub struct AsrManager {
-    active_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    active_task_id: Mutex<Option<String>>,
+    active_task: Arc<Mutex<Option<ActiveTask>>>,
     cached_engine: Arc<Mutex<Option<CachedEngine>>>,
+    gpu_load_limit: Arc<AtomicU8>,
+}
+
+impl Default for AsrManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AsrManager {
     pub fn new() -> Self {
+        Self::new_with_gpu_load_limit(100)
+    }
+
+    pub fn new_with_gpu_load_limit(limit_percent: u8) -> Self {
         Self {
-            active_cancel: Mutex::new(None),
-            active_task_id: Mutex::new(None),
+            active_task: Arc::new(Mutex::new(None)),
             cached_engine: Arc::new(Mutex::new(None)),
+            gpu_load_limit: Arc::new(AtomicU8::new(limit_percent.clamp(10, 100))),
         }
     }
 
     pub fn cancel_current(&self) {
-        if let Some(flag) = self.active_cancel.lock().unwrap().as_ref() {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(task) = self.active_task.lock().unwrap().as_ref() {
+            task.control.request_cancel();
         }
+    }
+
+    pub fn pause_current(&self, app: &AppHandle) -> bool {
+        let task = {
+            let guard = self.active_task.lock().unwrap();
+            guard
+                .as_ref()
+                .map(|t| (t.task_id.clone(), Arc::clone(&t.control)))
+        };
+
+        let Some((task_id, control)) = task else {
+            return false;
+        };
+
+        let _emit_guard = control.lock_status_emit();
+        if !control.request_pause() {
+            return false;
+        }
+
+        let _ = app.emit(
+            "asr:status",
+            AsrStatusEvent {
+                task_id,
+                stage: "pausing".into(),
+                message: "正在暂停（等待当前分片完成）...".into(),
+                progress: control.progress(),
+            },
+        );
+        true
+    }
+
+    pub fn resume_current(&self, app: &AppHandle) -> bool {
+        let task = {
+            let guard = self.active_task.lock().unwrap();
+            guard
+                .as_ref()
+                .map(|t| (t.task_id.clone(), Arc::clone(&t.control)))
+        };
+
+        let Some((task_id, control)) = task else {
+            return false;
+        };
+
+        let _emit_guard = control.lock_status_emit();
+        let Some(was_waiting) = control.request_resume_inner() else {
+            return false;
+        };
+
+        if !was_waiting {
+            let _ = app.emit(
+                "asr:status",
+                AsrStatusEvent {
+                    task_id,
+                    stage: "transcribing".into(),
+                    message: "已取消暂停，继续识别...".into(),
+                    progress: control.progress(),
+                },
+            );
+        }
+        true
+    }
+
+    pub fn gpu_load_limit_percent(&self) -> u8 {
+        self.gpu_load_limit.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gpu_load_limit_percent(&self, percent: u8) -> u8 {
+        let clamped = percent.clamp(10, 100);
+        self.gpu_load_limit.store(clamped, Ordering::SeqCst);
+        if let Some(task) = self.active_task.lock().unwrap().as_ref() {
+            task.control.notify_throttle_changed();
+        }
+        clamped
     }
 
     pub fn start_transcription(
@@ -175,15 +456,27 @@ impl AsrManager {
         // Cancel any previously running task cleanly
         self.cancel_current();
 
-        let task_id = Uuid::new_v4().to_string();
-        let cancel = Arc::new(AtomicBool::new(false));
-        *self.active_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
-        *self.active_task_id.lock().unwrap() = Some(task_id.clone());
+        if let Some(limit) = req.gpu_load_limit_percent {
+            self.set_gpu_load_limit_percent(limit);
+        }
 
+        let task_id = Uuid::new_v4().to_string();
+        let control = Arc::new(TaskControl::new());
+        *self.active_task.lock().unwrap() = Some(ActiveTask {
+            task_id: task_id.clone(),
+            control: Arc::clone(&control),
+        });
+
+        let active_task = Arc::clone(&self.active_task);
         let cached_engine = Arc::clone(&self.cached_engine);
+        let gpu_load_limit = Arc::clone(&self.gpu_load_limit);
         let task_id_clone = task_id.clone();
 
         tauri::async_runtime::spawn_blocking(move || {
+            let _cleanup = ActiveTaskCleanupGuard {
+                active_task,
+                task_id: task_id_clone.clone(),
+            };
             let started_at = Instant::now();
             if let Err(err) = run_pipeline(
                 &app,
@@ -191,12 +484,13 @@ impl AsrManager {
                 &registry,
                 &audio_cache,
                 &cached_engine,
+                &gpu_load_limit,
                 &task_id_clone,
                 &req,
-                &cancel,
+                &control,
                 started_at,
             ) {
-                if cancel.load(Ordering::Relaxed) {
+                if control.is_cancelled() {
                     let _ = app.emit(
                         "asr:status",
                         AsrStatusEvent {
@@ -230,11 +524,14 @@ fn run_pipeline(
     registry: &Arc<ModelRegistry>,
     audio_cache: &Arc<AudioCacheManager>,
     cached_engine: &Arc<Mutex<Option<CachedEngine>>>,
+    gpu_load_limit: &Arc<AtomicU8>,
     task_id: &str,
     req: &TranscribeRequest,
-    cancel: &Arc<AtomicBool>,
+    control: &Arc<TaskControl>,
     started_at: Instant,
 ) -> Result<()> {
+    let mut total_paused = Duration::ZERO;
+
     // 1. Check SQLite cache unless user explicitly forced re-transcribe
     if !req.force_retranscribe {
         if let Some(cached_segments) =
@@ -281,6 +578,7 @@ fn run_pipeline(
         emit_status(
             app,
             task_id,
+            control,
             "loading_audio",
             "已命中已解码音频缓存，跳过解码直接进入识别...",
             0.15,
@@ -289,6 +587,7 @@ fn run_pipeline(
         emit_status(
             app,
             task_id,
+            control,
             "decoding",
             "未找到音频缓存，正在解码并保存到本地缓存...",
             0.05,
@@ -300,18 +599,25 @@ fn run_pipeline(
         Path::new(&req.file_path),
         &req.file_hash,
         false,
-        cancel,
+        control.cancel_flag(),
         &mut |cur, total| {
             let ratio = total
                 .map(|t| (cur / t.max(0.1)).clamp(0.0, 1.0))
                 .unwrap_or(0.5);
-            emit_status(
-                app,
-                task_id,
-                "decoding",
-                &format!("正在解码音频 ({:.0}s)...", cur),
-                0.05 + ratio * 0.15,
-            );
+            let progress = 0.05 + ratio * 0.15;
+            let _g = control.lock_status_emit();
+            if control.is_paused() {
+                control.set_progress(progress);
+            } else if !control.is_cancelled() {
+                emit_status(
+                    app,
+                    task_id,
+                    control,
+                    "decoding",
+                    &format!("正在解码音频 ({:.0}s)...", cur),
+                    progress,
+                );
+            }
         },
     )?;
 
@@ -327,17 +633,62 @@ fn run_pipeline(
         );
     }
 
-    if cancel.load(Ordering::Relaxed) {
+    if control.is_cancelled() {
         return Err(anyhow!("识别已取消"));
     }
 
+    // Check pause before VAD
+    let Some(paused_dur) = control.wait_if_paused(
+        || {
+            let _g = control.lock_status_emit();
+            if !control.is_cancelled() {
+                emit_status(
+                    app,
+                    task_id,
+                    control,
+                    "paused",
+                    "已暂停（等待继续语音端点检测）",
+                    control.progress(),
+                );
+            }
+        },
+        || {
+            let _g = control.lock_status_emit();
+            if !control.is_cancelled() {
+                emit_status(
+                    app,
+                    task_id,
+                    control,
+                    "vad",
+                    "已恢复，正在执行语音端点检测与断句 (VAD)...",
+                    control.progress(),
+                );
+            }
+        },
+    ) else {
+        return Err(anyhow!("识别已取消"));
+    };
+    total_paused += paused_dur;
+
     // 4. VAD segmentation (Silero VAD ONNX if installed, else adaptive energy VAD)
-    emit_status(app, task_id, "vad", "正在执行语音端点检测与断句 (VAD)...", 0.22);
+    emit_status(
+        app,
+        task_id,
+        control,
+        "vad",
+        "正在执行语音端点检测与断句 (VAD)...",
+        0.22,
+    );
     let silero_path = registry.resolve_silero_vad_path();
+    let mut vad_config = vad::VadConfig::default();
+    if req.use_gpu && gpu_load_limit.load(Ordering::Relaxed).clamp(10, 100) < 100 {
+        vad_config.max_segment_sec = 10.0;
+    }
     let speech_chunks = vad::detect_speech_segments(
         &samples_16k,
         silero_path.as_deref(),
-        &vad::VadConfig::default(),
+        &vad_config,
+        control.cancel_flag(),
     )?;
 
     if speech_chunks.is_empty() {
@@ -346,17 +697,58 @@ fn run_pipeline(
             AsrDoneEvent {
                 task_id: task_id.to_string(),
                 total_segments: 0,
-                elapsed_sec: started_at.elapsed().as_secs_f64(),
+                elapsed_sec: started_at
+                    .elapsed()
+                    .saturating_sub(total_paused)
+                    .as_secs_f64(),
                 from_cache: false,
             },
         );
         return Ok(());
     }
 
+    // Check pause before loading model
+    let Some(paused_dur) = control.wait_if_paused(
+        || {
+            let _g = control.lock_status_emit();
+            if !control.is_cancelled() {
+                emit_status(
+                    app,
+                    task_id,
+                    control,
+                    "paused",
+                    "已暂停（等待继续加载模型）",
+                    control.progress(),
+                );
+            }
+        },
+        || {
+            let _g = control.lock_status_emit();
+            if !control.is_cancelled() {
+                emit_status(
+                    app,
+                    task_id,
+                    control,
+                    "loading_model",
+                    &format!(
+                        "已恢复，正在加载模型 {} ({})...",
+                        model_info.name,
+                        if req.use_gpu { "GPU 优先" } else { "CPU" }
+                    ),
+                    control.progress(),
+                );
+            }
+        },
+    ) else {
+        return Err(anyhow!("识别已取消"));
+    };
+    total_paused += paused_dur;
+
     // 5. Load or reuse ASR engine
     emit_status(
         app,
         task_id,
+        control,
         "loading_model",
         &format!(
             "正在加载模型 {} ({})...",
@@ -418,13 +810,66 @@ fn run_pipeline(
     let mut next_index = 0usize;
 
     for (chunk_idx, chunk) in speech_chunks.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        let device_label = engine.device_label().to_string();
+        let Some(paused_dur) = control.wait_if_paused(
+            || {
+                let _g = control.lock_status_emit();
+                if !control.is_cancelled() {
+                    let p = control.progress();
+                    emit_status(
+                        app,
+                        task_id,
+                        control,
+                        "paused",
+                        &format!(
+                            "已暂停 [{}] ({}/{}) · {:.0}%",
+                            device_label,
+                            chunk_idx,
+                            total_chunks,
+                            p * 100.0
+                        ),
+                        p,
+                    );
+                }
+            },
+            || {
+                let _g = control.lock_status_emit();
+                if !control.is_cancelled() {
+                    let p = control.progress();
+                    emit_status(
+                        app,
+                        task_id,
+                        control,
+                        "transcribing",
+                        &format!(
+                            "已恢复识别 [{}] ({}/{}) · {:.0}%",
+                            device_label,
+                            chunk_idx,
+                            total_chunks,
+                            p * 100.0
+                        ),
+                        p,
+                    );
+                }
+            },
+        ) else {
+            return Err(anyhow!("识别已取消"));
+        };
+        total_paused += paused_dur;
+
+        if control.is_cancelled() {
             return Err(anyhow!("识别已取消"));
         }
 
         let audio_slice = &samples_16k[chunk.start_sample..chunk.end_sample];
-        let segs =
-            engine.transcribe_chunk(audio_slice, chunk.start_sec(), effective_language, cancel)?;
+        let chunk_start = Instant::now();
+        let segs = engine.transcribe_chunk(
+            audio_slice,
+            chunk.start_sec(),
+            effective_language,
+            control.cancel_flag(),
+        )?;
+        let infer_elapsed = chunk_start.elapsed();
 
         for seg in segs {
             let segment_index = next_index;
@@ -464,19 +909,40 @@ fn run_pipeline(
         }
 
         let progress = 0.30 + ((chunk_idx + 1) as f64 / total_chunks as f64) * 0.68;
-        emit_status(
-            app,
-            task_id,
-            "transcribing",
-            &format!(
+        let limit = gpu_load_limit.load(Ordering::Relaxed).clamp(10, 100);
+        let status_msg = if engine.is_using_gpu() && limit < 100 {
+            format!(
+                "正在识别 [{} · 限流 {}%] ({}/{}) · {:.0}%",
+                engine.device_label(),
+                limit,
+                chunk_idx + 1,
+                total_chunks,
+                progress * 100.0
+            )
+        } else {
+            format!(
                 "正在识别 [{}] ({}/{}) · {:.0}%",
                 engine.device_label(),
                 chunk_idx + 1,
                 total_chunks,
                 progress * 100.0
-            ),
-            progress,
-        );
+            )
+        };
+        {
+            let _g = control.lock_status_emit();
+            if control.is_paused() {
+                control.set_progress(progress);
+            } else if !control.is_cancelled() {
+                emit_status(app, task_id, control, "transcribing", &status_msg, progress);
+            }
+        }
+
+        if chunk_idx + 1 < total_chunks
+            && engine.is_using_gpu()
+            && !control.wait_throttle(infer_elapsed, gpu_load_limit)
+        {
+            return Err(anyhow!("识别已取消"));
+        }
     }
 
     // 7. Save full transcript into SQLite cache
@@ -489,13 +955,16 @@ fn run_pipeline(
         &stored_segments,
     )?;
 
-    emit_status(app, task_id, "done", "识别完成", 1.0);
+    emit_status(app, task_id, control, "done", "识别完成", 1.0);
     let _ = app.emit(
         "asr:done",
         AsrDoneEvent {
             task_id: task_id.to_string(),
             total_segments: stored_segments.len(),
-            elapsed_sec: started_at.elapsed().as_secs_f64(),
+            elapsed_sec: started_at
+                .elapsed()
+                .saturating_sub(total_paused)
+                .as_secs_f64(),
             from_cache: false,
         },
     );
@@ -503,7 +972,15 @@ fn run_pipeline(
     Ok(())
 }
 
-fn emit_status(app: &AppHandle, task_id: &str, stage: &str, message: &str, progress: f64) {
+fn emit_status(
+    app: &AppHandle,
+    task_id: &str,
+    control: &TaskControl,
+    stage: &str,
+    message: &str,
+    progress: f64,
+) {
+    control.set_progress(progress);
     let _ = app.emit(
         "asr:status",
         AsrStatusEvent {
@@ -513,4 +990,185 @@ fn emit_status(app: &AppHandle, task_id: &str, stage: &str, message: &str, progr
             progress,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn test_compute_throttle_sleep() {
+        let eps = 1e-6;
+
+        // 100% and >100% -> zero sleep
+        assert_eq!(
+            compute_throttle_sleep(Duration::from_secs(2), 100),
+            Duration::ZERO
+        );
+        assert_eq!(
+            compute_throttle_sleep(Duration::from_secs(2), 150),
+            Duration::ZERO
+        );
+
+        // Zero duration -> zero sleep
+        assert_eq!(compute_throttle_sleep(Duration::ZERO, 50), Duration::ZERO);
+
+        // 75%: 3s * 25 / 75 = 1.0s
+        let d75 = compute_throttle_sleep(Duration::from_secs(3), 75);
+        assert!((d75.as_secs_f64() - 1.0).abs() < eps);
+
+        // 50%: 2s * 50 / 50 = 2.0s
+        let d50 = compute_throttle_sleep(Duration::from_secs(2), 50);
+        assert!((d50.as_secs_f64() - 2.0).abs() < eps);
+
+        // 25%: 1s * 75 / 25 = 3.0s
+        let d25 = compute_throttle_sleep(Duration::from_secs(1), 25);
+        assert!((d25.as_secs_f64() - 3.0).abs() < eps);
+
+        // Clamped <10%: 0% and 5% both clamp to 10% -> 1s * 90 / 10 = 9.0s
+        let d0 = compute_throttle_sleep(Duration::from_secs(1), 0);
+        let d5 = compute_throttle_sleep(Duration::from_secs(1), 5);
+        assert!((d0.as_secs_f64() - 9.0).abs() < eps);
+        assert!((d5.as_secs_f64() - 9.0).abs() < eps);
+
+        // Capped at 15.0s
+        let d_cap_10 = compute_throttle_sleep(Duration::from_secs(10), 10);
+        let d_cap_25 = compute_throttle_sleep(Duration::from_secs(10), 25);
+        assert!((d_cap_10.as_secs_f64() - 15.0).abs() < eps);
+        assert!((d_cap_25.as_secs_f64() - 15.0).abs() < eps);
+    }
+
+    #[test]
+    fn test_task_control_pause_and_resume() {
+        let control = Arc::new(TaskControl::new());
+        assert!(!control.is_paused());
+        assert!(control.request_pause());
+        assert!(!control.request_pause()); // already paused
+        assert!(control.is_paused());
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resumed_tx, resumed_rx) = mpsc::channel();
+
+        let worker_control = Arc::clone(&control);
+        let handle = std::thread::spawn(move || {
+            worker_control.wait_if_paused(
+                || {
+                    let _ = entered_tx.send(());
+                },
+                || {
+                    let _ = resumed_tx.send(());
+                },
+            )
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker should enter paused state");
+
+        // Verify worker remains blocked while paused
+        assert!(
+            resumed_rx
+                .recv_timeout(Duration::from_millis(80))
+                .is_err(),
+            "worker must stay blocked while paused"
+        );
+
+        assert!(control.request_resume());
+        assert!(!control.request_resume()); // already resumed
+        assert!(!control.is_paused());
+
+        resumed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker should resume after request_resume");
+
+        let paused_dur = handle
+            .join()
+            .expect("worker thread should not panic")
+            .expect("wait_if_paused should return Some(duration) on resume");
+        assert!(paused_dur >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn test_task_control_pause_then_cancel() {
+        let control = Arc::new(TaskControl::new());
+        assert!(control.request_pause());
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let resumed_called = Arc::new(AtomicBool::new(false));
+
+        let worker_control = Arc::clone(&control);
+        let worker_resumed = Arc::clone(&resumed_called);
+        let handle = std::thread::spawn(move || {
+            worker_control.wait_if_paused(
+                || {
+                    let _ = entered_tx.send(());
+                },
+                || {
+                    worker_resumed.store(true, Ordering::SeqCst);
+                },
+            )
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker should enter paused state");
+
+        control.request_cancel();
+
+        let result = handle.join().expect("worker thread should not panic");
+        assert!(result.is_none(), "cancelled wait_if_paused should return None");
+        assert!(control.is_cancelled());
+        assert!(!control.is_paused());
+        assert!(!resumed_called.load(Ordering::SeqCst));
+        assert!(!control.request_pause());
+    }
+
+    #[test]
+    fn test_task_control_wait_throttle_dynamic_wakeup() {
+        let control = Arc::new(TaskControl::new());
+        let limit = Arc::new(AtomicU8::new(25));
+
+        // At 25% with 2s inference, full throttle sleep would be 6s.
+        // Raising limit to 100% after 80ms should wake wait_throttle immediately.
+        let notifier_control = Arc::clone(&control);
+        let notifier_limit = Arc::clone(&limit);
+        let notifier = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            notifier_limit.store(100, Ordering::SeqCst);
+            notifier_control.notify_throttle_changed();
+        });
+
+        let start = Instant::now();
+        let keep_going = control.wait_throttle(Duration::from_secs(2), &limit);
+        let elapsed = start.elapsed();
+
+        notifier.join().expect("notifier thread should not panic");
+        assert!(keep_going);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "expected dynamic wake-up well before 6s sleep, got {:?}",
+            elapsed
+        );
+
+        // Also verify cancel wakes wait_throttle immediately and returns false.
+        limit.store(25, Ordering::SeqCst);
+        let cancel_control = Arc::clone(&control);
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            cancel_control.request_cancel();
+        });
+
+        let cancel_start = Instant::now();
+        let after_cancel = control.wait_throttle(Duration::from_secs(2), &limit);
+        let cancel_elapsed = cancel_start.elapsed();
+
+        canceller.join().expect("canceller thread should not panic");
+        assert!(!after_cancel);
+        assert!(
+            cancel_elapsed < Duration::from_secs(1),
+            "expected cancel wake-up well before 6s sleep, got {:?}",
+            cancel_elapsed
+        );
+    }
 }

@@ -5,11 +5,11 @@ use serde::Deserialize;
 use std::{
     ffi::{CStr, CString},
     os::raw::{c_char, c_float},
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -270,6 +270,7 @@ struct OfflineStream {
     _private: [u8; 0],
 }
 
+type FnGetVersionStr = unsafe extern "C" fn() -> *const c_char;
 type FnCreateRecognizer =
     unsafe extern "C" fn(*const OfflineRecognizerConfig) -> *const OfflineRecognizer;
 type FnDestroyRecognizer = unsafe extern "C" fn(*const OfflineRecognizer);
@@ -282,7 +283,12 @@ type FnGetResultJson = unsafe extern "C" fn(*const OfflineStream) -> *const c_ch
 type FnDestroyResultJson = unsafe extern "C" fn(*const c_char);
 
 struct SherpaApi {
+    // Kept alive for process lifetime inside SHERPA_API so FreeLibrary is never invoked
+    // on sherpa-onnx-c-api.dll or onnxruntime.dll. Field order drops _lib before _ort_lib
+    // if a SherpaApi were ever dropped.
     _lib: Library,
+    _ort_lib: Library,
+    create_recognizer: FnCreateRecognizer,
     destroy_recognizer: FnDestroyRecognizer,
     create_stream: FnCreateStream,
     destroy_stream: FnDestroyStream,
@@ -293,8 +299,137 @@ struct SherpaApi {
     destroy_result_json: FnDestroyResultJson,
 }
 
+static SHERPA_API: OnceLock<Arc<SherpaApi>> = OnceLock::new();
+static SHERPA_API_INIT: Mutex<()> = Mutex::new(());
+
+fn get_or_load_sherpa_api(runtime_dir: &Path) -> Result<Arc<SherpaApi>> {
+    if let Some(api) = SHERPA_API.get() {
+        return Ok(Arc::clone(api));
+    }
+    let _guard = SHERPA_API_INIT
+        .lock()
+        .map_err(|_| anyhow!("sherpa-onnx 运行库初始化锁异常"))?;
+    if let Some(api) = SHERPA_API.get() {
+        return Ok(Arc::clone(api));
+    }
+
+    let api = Arc::new(load_sherpa_api(runtime_dir)?);
+    let _ = SHERPA_API.set(Arc::clone(&api));
+    Ok(api)
+}
+
+fn load_sherpa_api(runtime_dir: &Path) -> Result<SherpaApi> {
+    let ort_dll_raw = runtime_dir.join("onnxruntime.dll");
+    let c_api_dll_raw = runtime_dir.join("sherpa-onnx-c-api.dll");
+
+    for (name, path) in [
+        ("onnxruntime.dll", &ort_dll_raw),
+        ("sherpa-onnx-c-api.dll", &c_api_dll_raw),
+    ] {
+        let valid = std::fs::metadata(path)
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false);
+        if !valid {
+            return Err(anyhow!(
+                "缺少或损坏的 sherpa-onnx 运行库文件 `{name}` ({})。请在「模型管理」中重新下载 Qwen3-ASR 以补齐完整运行库。",
+                path.display()
+            ));
+        }
+    }
+
+    let ort_dll_path = strip_verbatim_prefix(
+        std::fs::canonicalize(&ort_dll_raw)
+            .map_err(|e| anyhow!("无法解析运行库路径 {}: {e}", ort_dll_raw.display()))?,
+    );
+    let c_api_dll_path = strip_verbatim_prefix(
+        std::fs::canonicalize(&c_api_dll_raw)
+            .map_err(|e| anyhow!("无法解析运行库路径 {}: {e}", c_api_dll_raw.display()))?,
+    );
+
+    // Pre-load the companion onnxruntime.dll FIRST so Windows never silently falls back to
+    // C:\Windows\System32\onnxruntime.dll, then load sherpa-onnx-c-api.dll with
+    // LOAD_WITH_ALTERED_SEARCH_PATH (0x8).
+    let ort_lib = load_sherpa_library(&ort_dll_path)?;
+    let lib = load_sherpa_library(&c_api_dll_path)?;
+
+    let get_version_str: FnGetVersionStr = unsafe {
+        *lib.get(b"SherpaOnnxGetVersionStr\0").map_err(|e| {
+            anyhow!("加载 SherpaOnnxGetVersionStr 失败（运行库版本可能不兼容）: {e}")
+        })?
+    };
+    let version_ptr = unsafe { get_version_str() };
+    let version_str = if version_ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(version_ptr) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    if !version_str.starts_with("2.0.") {
+        return Err(anyhow!(
+            "sherpa-onnx 运行库 ABI 版本不匹配（检测到 `{version_str}`，需要 `2.0.x`）。请在「模型管理」中重新下载 Qwen3-ASR 以更新运行库。"
+        ));
+    }
+
+    let create_recognizer: FnCreateRecognizer = unsafe {
+        *lib.get(b"SherpaOnnxCreateOfflineRecognizer\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxCreateOfflineRecognizer 失败: {e}"))?
+    };
+    let destroy_recognizer: FnDestroyRecognizer = unsafe {
+        *lib.get(b"SherpaOnnxDestroyOfflineRecognizer\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxDestroyOfflineRecognizer 失败: {e}"))?
+    };
+    let create_stream: FnCreateStream = unsafe {
+        *lib.get(b"SherpaOnnxCreateOfflineStream\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxCreateOfflineStream 失败: {e}"))?
+    };
+    let destroy_stream: FnDestroyStream = unsafe {
+        *lib.get(b"SherpaOnnxDestroyOfflineStream\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxDestroyOfflineStream 失败: {e}"))?
+    };
+    let accept_waveform: FnAcceptWaveform = unsafe {
+        *lib.get(b"SherpaOnnxAcceptWaveformOffline\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxAcceptWaveformOffline 失败: {e}"))?
+    };
+    let set_option: FnSetOption = unsafe {
+        *lib.get(b"SherpaOnnxOfflineStreamSetOption\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxOfflineStreamSetOption 失败: {e}"))?
+    };
+    let decode_stream: FnDecodeStream = unsafe {
+        *lib.get(b"SherpaOnnxDecodeOfflineStream\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxDecodeOfflineStream 失败: {e}"))?
+    };
+    let get_result_json: FnGetResultJson = unsafe {
+        *lib.get(b"SherpaOnnxGetOfflineStreamResultAsJson\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxGetOfflineStreamResultAsJson 失败: {e}"))?
+    };
+    let destroy_result_json: FnDestroyResultJson = unsafe {
+        *lib.get(b"SherpaOnnxDestroyOfflineStreamResultJson\0")
+            .map_err(|e| anyhow!("加载 SherpaOnnxDestroyOfflineStreamResultJson 失败: {e}"))?
+    };
+
+    tracing::info!(
+        "Loaded sherpa-onnx C API v{version_str} from {}",
+        c_api_dll_path.display()
+    );
+
+    Ok(SherpaApi {
+        _lib: lib,
+        _ort_lib: ort_lib,
+        create_recognizer,
+        destroy_recognizer,
+        create_stream,
+        destroy_stream,
+        accept_waveform,
+        set_option,
+        decode_stream,
+        get_result_json,
+        destroy_result_json,
+    })
+}
+
 pub struct Qwen3AsrEngine {
-    api: SherpaApi,
+    api: Arc<SherpaApi>,
     recognizer: *const OfflineRecognizer,
 }
 
@@ -341,55 +476,7 @@ impl Qwen3AsrEngine {
             }
         }
 
-        let dll_path = runtime_dir.join("sherpa-onnx-c-api.dll");
-        if !dll_path.exists() {
-            return Err(anyhow!(
-                "缺少 sherpa-onnx 运行库 ({})。请在「模型管理」中点击 Qwen3-ASR 的下载按钮自动补齐运行库。",
-                dll_path.display()
-            ));
-        }
-
-        // Load isolated sherpa-onnx-c-api.dll with LOAD_WITH_ALTERED_SEARCH_PATH (0x8)
-        // so it resolves its own companion onnxruntime.dll inside `runtime_dir`
-        // without conflicting with the statically linked ort/DirectML runtime.
-        let lib = load_sherpa_library(&dll_path)?;
-
-        let create_recognizer: FnCreateRecognizer = unsafe {
-            *lib.get(b"SherpaOnnxCreateOfflineRecognizer\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxCreateOfflineRecognizer 失败: {e}"))?
-        };
-        let destroy_recognizer: FnDestroyRecognizer = unsafe {
-            *lib.get(b"SherpaOnnxDestroyOfflineRecognizer\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxDestroyOfflineRecognizer 失败: {e}"))?
-        };
-        let create_stream: FnCreateStream = unsafe {
-            *lib.get(b"SherpaOnnxCreateOfflineStream\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxCreateOfflineStream 失败: {e}"))?
-        };
-        let destroy_stream: FnDestroyStream = unsafe {
-            *lib.get(b"SherpaOnnxDestroyOfflineStream\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxDestroyOfflineStream 失败: {e}"))?
-        };
-        let accept_waveform: FnAcceptWaveform = unsafe {
-            *lib.get(b"SherpaOnnxAcceptWaveformOffline\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxAcceptWaveformOffline 失败: {e}"))?
-        };
-        let set_option: FnSetOption = unsafe {
-            *lib.get(b"SherpaOnnxOfflineStreamSetOption\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxOfflineStreamSetOption 失败: {e}"))?
-        };
-        let decode_stream: FnDecodeStream = unsafe {
-            *lib.get(b"SherpaOnnxDecodeOfflineStream\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxDecodeOfflineStream 失败: {e}"))?
-        };
-        let get_result_json: FnGetResultJson = unsafe {
-            *lib.get(b"SherpaOnnxGetOfflineStreamResultAsJson\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxGetOfflineStreamResultAsJson 失败: {e}"))?
-        };
-        let destroy_result_json: FnDestroyResultJson = unsafe {
-            *lib.get(b"SherpaOnnxDestroyOfflineStreamResultJson\0")
-                .map_err(|e| anyhow!("加载 SherpaOnnxDestroyOfflineStreamResultJson 失败: {e}"))?
-        };
+        let api = get_or_load_sherpa_api(runtime_dir)?;
 
         let c_conv = CString::new(conv_path.to_string_lossy().as_ref())?;
         let c_enc = CString::new(encoder_path.to_string_lossy().as_ref())?;
@@ -424,7 +511,7 @@ impl Qwen3AsrEngine {
         cfg.decoding_method = c_decoding.as_ptr();
         cfg.max_active_paths = 4;
 
-        let recognizer = unsafe { create_recognizer(&cfg) };
+        let recognizer = unsafe { (api.create_recognizer)(&cfg) };
         if recognizer.is_null() {
             return Err(anyhow!(
                 "初始化 Qwen3-ASR 识别器失败，请检查模型文件是否完整 ({})",
@@ -433,20 +520,7 @@ impl Qwen3AsrEngine {
         }
 
         tracing::info!("Loaded Qwen3-ASR-0.6B via sherpa-onnx C API from {}", model_dir.display());
-        Ok(Self {
-            api: SherpaApi {
-                _lib: lib,
-                destroy_recognizer,
-                create_stream,
-                destroy_stream,
-                accept_waveform,
-                set_option,
-                decode_stream,
-                get_result_json,
-                destroy_result_json,
-            },
-            recognizer,
-        })
+        Ok(Self { api, recognizer })
     }
 }
 
@@ -468,25 +542,57 @@ impl AsrEngine for Qwen3AsrEngine {
             return Ok(Vec::new());
         }
 
+        let num_samples = i32::try_from(samples_16k.len()).map_err(|_| {
+            anyhow!(
+                "音频片段过长，超出 sherpa-onnx 单次输入长度上限 ({} samples)",
+                samples_16k.len()
+            )
+        })?;
+
+        struct StreamGuard<'a> {
+            api: &'a SherpaApi,
+            stream: *const OfflineStream,
+        }
+
+        impl Drop for StreamGuard<'_> {
+            fn drop(&mut self) {
+                if !self.stream.is_null() {
+                    unsafe {
+                        (self.api.destroy_stream)(self.stream);
+                    }
+                    self.stream = ptr::null();
+                }
+            }
+        }
+
         let stream = unsafe { (self.api.create_stream)(self.recognizer) };
         if stream.is_null() {
             return Err(anyhow!("创建 Qwen3-ASR 音频流失败"));
         }
+        let stream_guard = StreamGuard {
+            api: &self.api,
+            stream,
+        };
 
         if let Some(lang_name) = map_qwen3_language(language) {
             if let (Ok(k), Ok(v)) = (CString::new("language"), CString::new(lang_name)) {
                 unsafe {
-                    (self.api.set_option)(stream, k.as_ptr(), v.as_ptr());
+                    (self.api.set_option)(stream_guard.stream, k.as_ptr(), v.as_ptr());
                 }
             }
         }
 
         unsafe {
-            (self.api.accept_waveform)(stream, 16_000, samples_16k.as_ptr(), samples_16k.len() as i32);
-            (self.api.decode_stream)(self.recognizer, stream);
+            (self.api.accept_waveform)(
+                stream_guard.stream,
+                16_000,
+                samples_16k.as_ptr(),
+                num_samples,
+            );
+            (self.api.decode_stream)(self.recognizer, stream_guard.stream);
         }
 
-        let json_ptr = unsafe { (self.api.get_result_json)(stream) };
+        let json_ptr = unsafe { (self.api.get_result_json)(stream_guard.stream) };
         let json_str = if !json_ptr.is_null() {
             let s = unsafe { CStr::from_ptr(json_ptr) }
                 .to_string_lossy()
@@ -497,7 +603,7 @@ impl AsrEngine for Qwen3AsrEngine {
             String::new()
         };
 
-        unsafe { (self.api.destroy_stream)(stream) };
+        drop(stream_guard);
 
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("识别已取消"));
@@ -523,6 +629,24 @@ impl AsrEngine for Qwen3AsrEngine {
             words: Vec::new(),
         }])
     }
+}
+
+#[cfg(target_os = "windows")]
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+#[cfg(not(target_os = "windows"))]
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    path
 }
 
 #[cfg(target_os = "windows")]
@@ -585,5 +709,22 @@ mod tests {
         let res = parse_sherpa_json_result(r#"{"text": "  Hello 世界! ", "lang": "en"}"#).unwrap();
         assert_eq!(res.text, "Hello 世界!");
         assert_eq!(res.lang, "en");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_strip_verbatim_prefix() {
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\demo\onnxruntime.dll")),
+            PathBuf::from(r"C:\Users\demo\onnxruntime.dll")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\onnxruntime.dll")),
+            PathBuf::from(r"\\server\share\onnxruntime.dll")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"C:\Users\demo\onnxruntime.dll")),
+            PathBuf::from(r"C:\Users\demo\onnxruntime.dll")
+        );
     }
 }

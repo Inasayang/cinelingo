@@ -4,10 +4,15 @@ use crate::asr::{get_ort_env, AsrEngine, TranscribeSegmentResult, WordTimestamp}
 use anyhow::{anyhow, Context, Result};
 use fbank::{apply_lfr_and_cmvn, KaldiFbankExtractor};
 use ort::{
-    session::{builder::GraphOptimizationLevel, Session},
+    environment::Environment,
+    session::{
+        builder::{AutoDevicePolicy, GraphOptimizationLevel},
+        Session,
+    },
     value::Tensor,
 };
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -30,12 +35,29 @@ struct SenseVoiceMetadata {
 pub struct SenseVoiceEngine {
     model_path: PathBuf,
     threads: usize,
-    session: Session,
+    session: Option<Session>,
     tokens: Vec<String>,
     meta: SenseVoiceMetadata,
     fbank: KaldiFbankExtractor,
     device_label: &'static str,
     using_gpu: bool,
+}
+
+fn build_cpu_session(env: &Environment, model_path: &Path, threads: usize) -> Result<Session> {
+    Session::builder(env)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_auto_device(AutoDevicePolicy::PreferCPU)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_optimization_level(GraphOptimizationLevel::Level1)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_disabled_optimizers("MatMulIntegerToFloatFusion")
+        .map_err(|e| anyhow!("{e}"))?
+        .with_intra_threads(threads)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_inter_threads(1)
+        .map_err(|e| anyhow!("{e}"))?
+        .commit_from_file(model_path)
+        .map_err(|e| anyhow!("加载 SenseVoice ONNX 模型失败 ({}): {e}", model_path.display()))
 }
 
 impl SenseVoiceEngine {
@@ -72,17 +94,6 @@ impl SenseVoiceEngine {
         let env = get_ort_env()?;
         let mut using_gpu = false;
 
-        let build_cpu = || -> Result<Session> {
-            Session::builder(env)
-                .map_err(|e| anyhow!("{e}"))?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .map_err(|e| anyhow!("{e}"))?
-                .with_intra_threads(threads)
-                .map_err(|e| anyhow!("{e}"))?
-                .commit_from_file(&model_path)
-                .map_err(|e| anyhow!("加载 SenseVoice ONNX 模型失败 ({}): {e}", model_path.display()))
-        };
-
         let session = {
             #[cfg(feature = "directml")]
             {
@@ -91,11 +102,16 @@ impl SenseVoiceEngine {
                         .with_performance_preference(
                             ort::ep::directml::PerformancePreference::HighPerformance,
                         )
-                        .build();
+                        .build()
+                        .error_on_failure();
                     let dml_res = Session::builder(env)
                         .map_err(|e| anyhow!("{e}"))
                         .and_then(|b| {
-                            b.with_execution_providers([dml])
+                            b.with_optimization_level(GraphOptimizationLevel::Level1)
+                                .map_err(|e| anyhow!("{e}"))
+                        })
+                        .and_then(|b| {
+                            b.with_disabled_optimizers("MatMulIntegerToFloatFusion")
                                 .map_err(|e| anyhow!("{e}"))
                         })
                         .and_then(|b| {
@@ -107,11 +123,15 @@ impl SenseVoiceEngine {
                                 .map_err(|e| anyhow!("{e}"))
                         })
                         .and_then(|b| {
-                            b.with_optimization_level(GraphOptimizationLevel::Level3)
+                            b.with_intra_threads(threads)
                                 .map_err(|e| anyhow!("{e}"))
                         })
                         .and_then(|b| {
-                            b.with_intra_threads(threads)
+                            b.with_inter_threads(1)
+                                .map_err(|e| anyhow!("{e}"))
+                        })
+                        .and_then(|b| {
+                            b.with_execution_providers([dml])
                                 .map_err(|e| anyhow!("{e}"))
                         })
                         .and_then(|mut b| {
@@ -128,17 +148,17 @@ impl SenseVoiceEngine {
                             tracing::warn!(
                                 "SenseVoice DirectML GPU init failed ({err}), falling back to CPU"
                             );
-                            build_cpu()?
+                            build_cpu_session(env, &model_path, threads)?
                         }
                     }
                 } else {
-                    build_cpu()?
+                    build_cpu_session(env, &model_path, threads)?
                 }
             }
             #[cfg(not(feature = "directml"))]
             {
                 let _ = use_gpu;
-                build_cpu()?
+                build_cpu_session(env, &model_path, threads)?
             }
         };
 
@@ -155,7 +175,7 @@ impl SenseVoiceEngine {
         Ok(Self {
             model_path,
             threads,
-            session,
+            session: Some(session),
             tokens,
             meta,
             fbank: KaldiFbankExtractor::new(),
@@ -165,16 +185,12 @@ impl SenseVoiceEngine {
     }
 
     fn fallback_to_cpu(&mut self) -> Result<()> {
-        let env = get_ort_env()?;
-        self.session = Session::builder(env)
-            .map_err(|e| anyhow!("{e}"))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| anyhow!("{e}"))?
-            .with_intra_threads(self.threads)
-            .map_err(|e| anyhow!("{e}"))?
-            .commit_from_file(&self.model_path)
-            .map_err(|e| anyhow!("SenseVoice 回退 CPU 加载失败: {e}"))?;
+        self.session = None;
         self.using_gpu = false;
+        let env = get_ort_env()?;
+        let cpu_session = build_cpu_session(env, &self.model_path, self.threads)
+            .map_err(|e| anyhow!("SenseVoice 回退 CPU 加载失败: {e}"))?;
+        self.session = Some(cpu_session);
         self.device_label = "CPU · 自动回退";
         Ok(())
     }
@@ -193,6 +209,10 @@ impl AsrEngine for SenseVoiceEngine {
         self.device_label
     }
 
+    fn is_using_gpu(&self) -> bool {
+        self.using_gpu
+    }
+
     fn transcribe_chunk(
         &mut self,
         samples_16k: &[f32],
@@ -207,19 +227,41 @@ impl AsrEngine for SenseVoiceEngine {
             return Ok(Vec::new());
         }
 
-        let fb = self.fbank.compute(samples_16k, self.meta.scale_to_int16);
+        let sanitized: Cow<'_, [f32]> = if samples_16k.iter().any(|s| !s.is_finite()) {
+            Cow::Owned(
+                samples_16k
+                    .iter()
+                    .map(|&s| if s.is_finite() { s } else { 0.0 })
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(samples_16k)
+        };
+
+        let fb = self.fbank.compute(&sanitized, self.meta.scale_to_int16);
         if fb.is_empty() {
             return Ok(Vec::new());
         }
 
+        let lfr_m = if self.meta.lfr_m > 0 {
+            self.meta.lfr_m
+        } else {
+            7
+        };
+        let lfr_n = if self.meta.lfr_n > 0 {
+            self.meta.lfr_n
+        } else {
+            6
+        };
+
         let (lfr_data, num_frames, feat_dim) = apply_lfr_and_cmvn(
             &fb,
-            self.meta.lfr_m,
-            self.meta.lfr_n,
+            lfr_m,
+            lfr_n,
             self.meta.neg_mean.as_deref(),
             self.meta.inv_stddev.as_deref(),
         );
-        if num_frames == 0 {
+        if num_frames == 0 || feat_dim == 0 {
             return Ok(Vec::new());
         }
 
@@ -245,23 +287,55 @@ impl AsrEngine for SenseVoiceEngine {
                 ])
                 .map_err(|e| anyhow!("SenseVoice 推理失败: {e}"))?;
 
-            let (shape, logits) = outputs[0]
+            let first_out = outputs
+                .values()
+                .next()
+                .ok_or_else(|| anyhow!("SenseVoice 模型未返回任何输出"))?;
+            let (shape, logits) = first_out
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
             if shape.len() != 3 {
                 return Err(anyhow!("SenseVoice 输出维度异常: {:?}", shape));
             }
-            Ok((shape[1] as usize, shape[2] as usize, logits.to_vec()))
+            let t_out = usize::try_from(shape[1])
+                .map_err(|_| anyhow!("SenseVoice 输出时间维度异常: {:?}", shape))?;
+            let vocab_size = usize::try_from(shape[2])
+                .map_err(|_| anyhow!("SenseVoice 输出词表维度异常: {:?}", shape))?;
+            if t_out == 0 || vocab_size == 0 {
+                return Err(anyhow!("SenseVoice 输出维度为空: {:?}", shape));
+            }
+            let required_len = t_out
+                .checked_mul(vocab_size)
+                .ok_or_else(|| anyhow!("SenseVoice 输出张量尺寸溢出: {:?}", shape))?;
+            if logits.len() < required_len {
+                return Err(anyhow!(
+                    "SenseVoice 输出数据长度不足: len={}, expected>={}",
+                    logits.len(),
+                    required_len
+                ));
+            }
+            Ok((t_out, vocab_size, logits[..required_len].to_vec()))
         };
 
-        let (t_out, vocab_size, logits) = match run_once(&mut self.session, &lfr_data) {
+        let first_try = {
+            let session = self
+                .session
+                .as_mut()
+                .ok_or_else(|| anyhow!("SenseVoice 会话未初始化"))?;
+            run_once(session, &lfr_data)
+        };
+        let (t_out, vocab_size, logits) = match first_try {
             Ok(out) => out,
             Err(err) if self.using_gpu => {
                 tracing::warn!(
                     "SenseVoice DirectML runtime failed ({err}), automatically falling back to CPU"
                 );
                 self.fallback_to_cpu()?;
-                run_once(&mut self.session, &lfr_data)?
+                let session = self
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("SenseVoice CPU 会话未初始化"))?;
+                run_once(session, &lfr_data)?
             }
             Err(err) => return Err(err),
         };
@@ -290,7 +364,7 @@ impl AsrEngine for SenseVoiceEngine {
         }
 
         let chunk_duration = samples_16k.len() as f64 / 16_000.0;
-        let frame_sec = (self.meta.lfr_n as f64) * 0.01; // 6 * 10ms = 60ms per LFR frame
+        let frame_sec = (lfr_n as f64) * 0.01; // 6 * 10ms = 60ms per LFR frame
         let prefix_frames = t_out.saturating_sub(num_frames);
 
         let Some(seg) = build_sensevoice_segment(
@@ -369,9 +443,18 @@ fn read_sensevoice_metadata(session: &Session) -> Result<SenseVoiceMetadata> {
     lang_map.insert("ja".to_string(), parse_i32("lang_ja", 11));
     lang_map.insert("ko".to_string(), parse_i32("lang_ko", 12));
 
+    let lfr_m = match parse_usize("lfr_window_size", 7) {
+        0 => 7,
+        v => v,
+    };
+    let lfr_n = match parse_usize("lfr_window_shift", 6) {
+        0 => 6,
+        v => v,
+    };
+
     Ok(SenseVoiceMetadata {
-        lfr_m: parse_usize("lfr_window_size", 7),
-        lfr_n: parse_usize("lfr_window_shift", 6),
+        lfr_m,
+        lfr_n,
         scale_to_int16: normalize_samples == 0,
         neg_mean: parse_f32_vec("neg_mean"),
         inv_stddev: parse_f32_vec("inv_stddev"),

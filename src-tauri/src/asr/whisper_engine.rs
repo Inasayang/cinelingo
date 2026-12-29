@@ -11,11 +11,13 @@ use std::{
 #[cfg(feature = "whisper")]
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
+    WhisperState,
 };
 
 #[cfg(feature = "whisper")]
 pub struct WhisperEngine {
-    ctx: WhisperContext,
+    state: WhisperState,
+    _ctx: WhisperContext,
     using_gpu: bool,
 }
 
@@ -38,8 +40,16 @@ impl WhisperEngine {
         )
         .with_context(|| format!("加载 whisper-rs 模型失败: {}", model_path.display()))?;
 
+        let state = ctx
+            .create_state()
+            .context("创建 WhisperContext state 失败")?;
+
         tracing::info!("Loaded whisper-rs model from {}", model_path.display());
-        Ok(Self { ctx, using_gpu })
+        Ok(Self {
+            state,
+            _ctx: ctx,
+            using_gpu,
+        })
     }
 }
 
@@ -56,6 +66,11 @@ impl AsrEngine for WhisperEngine {
             "CPU"
         }
     }
+
+    fn is_using_gpu(&self) -> bool {
+        self.using_gpu
+    }
+
     fn transcribe_chunk(
         &mut self,
         samples_16k: &[f32],
@@ -70,17 +85,13 @@ impl AsrEngine for WhisperEngine {
             return Ok(Vec::new());
         }
 
-        let mut state = self
-            .ctx
-            .create_state()
-            .context("创建 WhisperContext state 失败")?;
-
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         let threads = std::thread::available_parallelism()
             .map(|n| (n.get() * 3 / 4).clamp(2, 8) as i32)
             .unwrap_or(4);
 
         params.set_n_threads(threads);
+        params.set_no_context(true);
         params.set_translate(false);
         params.set_print_special(false);
         params.set_print_progress(false);
@@ -105,19 +116,31 @@ impl AsrEngine for WhisperEngine {
             params.set_abort_callback_user_data(Arc::as_ptr(cancel) as *mut std::ffi::c_void);
         }
 
-        // Ensure chunk is at least 1.0s (16000 samples) to avoid short-audio mel edge cases
+        // Ensure chunk is at least 1.0s (16000 samples) to avoid short-audio mel edge cases,
+        // and sanitize any non-finite samples before passing into whisper.cpp.
+        let has_non_finite = samples_16k.iter().any(|s| !s.is_finite());
         let padded_buf;
-        let audio_input: &[f32] = if samples_16k.len() < 16_000 {
-            let mut v = Vec::with_capacity(16_000);
-            v.extend_from_slice(samples_16k);
-            v.resize(16_000, 0.0);
+        let audio_input: &[f32] = if samples_16k.len() < 16_000 || has_non_finite {
+            let mut v = Vec::with_capacity(samples_16k.len().max(16_000));
+            if has_non_finite {
+                v.extend(
+                    samples_16k
+                        .iter()
+                        .map(|&s| if s.is_finite() { s } else { 0.0 }),
+                );
+            } else {
+                v.extend_from_slice(samples_16k);
+            }
+            if v.len() < 16_000 {
+                v.resize(16_000, 0.0);
+            }
             padded_buf = v;
             &padded_buf
         } else {
             samples_16k
         };
 
-        state
+        self.state
             .full(params, audio_input)
             .map_err(|e| anyhow!("whisper-rs 推理失败: {e}"))?;
 
@@ -126,14 +149,14 @@ impl AsrEngine for WhisperEngine {
         }
 
         let detected_lang = if language.eq_ignore_ascii_case("auto") {
-            let lang_id = state.full_lang_id_from_state();
+            let lang_id = self.state.full_lang_id_from_state();
             whisper_rs::get_lang_str(lang_id).map(|s| s.to_string())
         } else {
             Some(language.to_string())
         };
 
         let mut results = Vec::new();
-        for seg in state.as_iter() {
+        for seg in self.state.as_iter() {
             let raw_text = seg
                 .to_str_lossy()
                 .map_err(|e| anyhow!("读取 Whisper 文本段失败: {e}"))?;

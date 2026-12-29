@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type {
+  CachedTranscriptMeta,
   DecodedAudioInfo,
   ModelDownloadProgressEvent,
   ModelsOverview,
@@ -39,6 +40,7 @@ interface AppStoreState {
   selectedModelId: string;
   selectedLanguage: string;
   useGpu: boolean;
+  gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
   asrStage: string;
@@ -47,6 +49,10 @@ interface AppStoreState {
   asrError: string | null;
   fromCache: boolean;
   lastElapsedSec: number | null;
+  cachedTranscripts: CachedTranscriptMeta[];
+  activeCachedMeta: CachedTranscriptMeta | null;
+  isLoadingCache: boolean;
+  cacheRefreshToken: number;
 
   // Filtering & UI
   searchQuery: string;
@@ -78,6 +84,7 @@ interface AppStoreState {
   setSelectedModelId: (id: string) => void;
   setSelectedLanguage: (lang: string) => void;
   setUseGpu: (useGpu: boolean) => void;
+  setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
   patchSegment: (
@@ -101,6 +108,14 @@ interface AppStoreState {
   completeAsrTask: (taskId: string, elapsedSec: number, fromCache: boolean) => void;
   failAsrTask: (taskId: string, message: string) => void;
   clearAsrState: () => void;
+  setCachedTranscripts: (items: CachedTranscriptMeta[]) => void;
+  setIsLoadingCache: (loading: boolean) => void;
+  bumpCacheRefreshToken: () => void;
+  applyCachedTranscript: (
+    segments: TranscriptSegment[],
+    meta: CachedTranscriptMeta | null
+  ) => void;
+  clearTranscriptForUncached: () => void;
 
   setSearchQuery: (q: string) => void;
   setBookmarkedOnly: (v: boolean) => void;
@@ -138,6 +153,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   selectedModelId: "sensevoice-small-int8",
   selectedLanguage: "auto",
   useGpu: true,
+  gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
   asrStage: "idle",
@@ -146,6 +162,10 @@ export const useAppStore = create<AppStoreState>((set) => ({
   asrError: null,
   fromCache: false,
   lastElapsedSec: null,
+  cachedTranscripts: [],
+  activeCachedMeta: null,
+  isLoadingCache: false,
+  cacheRefreshToken: 0,
 
   searchQuery: "",
   bookmarkedOnly: false,
@@ -177,6 +197,9 @@ export const useAppStore = create<AppStoreState>((set) => ({
       asrError: null,
       fromCache: false,
       lastElapsedSec: null,
+      cachedTranscripts: media?.cached_transcripts ?? [],
+      activeCachedMeta: null,
+      isLoadingCache: false,
     }),
 
   setRecentVideos: (recentVideos) => set({ recentVideos }),
@@ -200,6 +223,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   setSelectedModelId: (selectedModelId) => set({ selectedModelId }),
   setSelectedLanguage: (selectedLanguage) => set({ selectedLanguage }),
   setUseGpu: (useGpu) => set({ useGpu }),
+  setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) => set({ segments }),
   appendSegment: (segment) =>
     set((s) => ({ segments: [...s.segments, segment] })),
@@ -324,6 +348,38 @@ export const useAppStore = create<AppStoreState>((set) => ({
       asrError: null,
       fromCache: false,
       lastElapsedSec: null,
+      activeCachedMeta: null,
+    }),
+
+  setCachedTranscripts: (cachedTranscripts) => set({ cachedTranscripts }),
+  setIsLoadingCache: (isLoadingCache) => set({ isLoadingCache }),
+  bumpCacheRefreshToken: () =>
+    set((s) => ({ cacheRefreshToken: s.cacheRefreshToken + 1 })),
+  applyCachedTranscript: (segments, meta) =>
+    set({
+      segments,
+      activeCachedMeta: meta,
+      asrStage: "done",
+      asrMessage: "已从本地缓存加载",
+      asrProgress: 1,
+      fromCache: true,
+      asrError: null,
+      lastElapsedSec: null,
+      loopSentenceIndex: null,
+      isLoadingCache: false,
+    }),
+  clearTranscriptForUncached: () =>
+    set({
+      segments: [],
+      activeCachedMeta: null,
+      asrStage: "idle",
+      asrMessage: "",
+      asrProgress: 0,
+      asrError: null,
+      fromCache: false,
+      lastElapsedSec: null,
+      loopSentenceIndex: null,
+      isLoadingCache: false,
     }),
 
   setSearchQuery: (searchQuery) => set({ searchQuery }),
