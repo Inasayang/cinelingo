@@ -36,7 +36,7 @@ jobs:
         with:
           cuda: 12.6.3
           method: network
-          use-github-cache: true
+          use-github-cache: false
 
       - name: Verify build toolchain
         shell: pwsh
