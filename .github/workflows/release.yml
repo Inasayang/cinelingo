@@ -1,0 +1,74 @@
+name: Release (Windows CUDA)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install NVIDIA CUDA Toolkit
+        uses: Jimver/cuda-toolkit@v0.2.26
+        with:
+          cuda: 12.6.3
+          method: network
+          use-github-cache: true
+
+      - name: Verify build toolchain
+        shell: pwsh
+        run: |
+          Write-Host "CUDA_PATH=$env:CUDA_PATH"
+          nvcc --version
+          cmake --version
+          if (Get-Command clang -ErrorAction SilentlyContinue) {
+            clang --version
+          } else {
+            Write-Host "clang not on PATH, checking standard LLVM path..."
+            if (Test-Path "C:\Program Files\LLVM\bin") {
+              "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              & "C:\Program Files\LLVM\bin\clang.exe" --version
+            }
+          }
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and release Tauri app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CL: /utf-8
+          CFLAGS: /utf-8
+          CXXFLAGS: /utf-8
+        with:
+          tagName: v__VERSION__
+          releaseName: CineLingo v__VERSION__
+          releaseBody: |
+            Windows build with Whisper CUDA + DirectML GPU support.
+            See the assets below to download the installer (`.exe` / `.msi`).
+          releaseDraft: true
+          prerelease: false
