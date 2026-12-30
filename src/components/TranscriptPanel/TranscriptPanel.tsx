@@ -55,6 +55,7 @@ import {
   findCachedTranscript,
   formatTranscriptTime,
   getModelCachedLanguages,
+  reflowSubtitleLines,
   resolveLanguageOnModelChange,
 } from "../../utils/transcript";
 import {
@@ -2003,7 +2004,7 @@ export const TranscriptPanel: React.FC = () => {
                           }}
                           className="cursor-pointer"
                         >
-                          {seg.text.split("\n").map((line, lineIdx) => (
+                          {reflowSubtitleLines(seg.text).map((line, lineIdx) => (
                             <p
                               key={lineIdx}
                               className={

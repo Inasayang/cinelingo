@@ -6,6 +6,7 @@ import {
   EyeOff,
   Film,
   FolderOpen,
+  GripHorizontal,
   Pause,
   Play,
   Repeat,
@@ -22,6 +23,7 @@ import { useAppStore } from "../../stores/appStore";
 import { PLAYBACK_RATES, type SubtitleOverlayMode } from "../../types";
 import { EASE_OUT_EXPO_TUPLE, TRANSITION_FAST } from "../../utils/motion";
 import { findActiveSegmentIndex, formatTime } from "../../utils/time";
+import { reflowSubtitleLines } from "../../utils/transcript";
 import { AnimatedSelect } from "../ui/AnimatedPrimitives";
 import {
   AmbientStage,
@@ -37,14 +39,51 @@ interface VideoPlayerProps {
   onOpenRecent: (filePath: string) => void;
 }
 
+const SUBTITLE_POS_STORAGE_KEY = "cinelingo_subtitle_overlay_pos";
+const DEFAULT_SUBTITLE_POS = { xPct: 0.5, yPct: 0.89 };
+
+function readInitialSubtitlePos(): { xPct: number; yPct: number } {
+  try {
+    const raw = localStorage.getItem(SUBTITLE_POS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SUBTITLE_POS;
+    const parsed = JSON.parse(raw) as { xPct?: unknown; yPct?: unknown };
+    if (
+      typeof parsed.xPct === "number" &&
+      typeof parsed.yPct === "number" &&
+      Number.isFinite(parsed.xPct) &&
+      Number.isFinite(parsed.yPct)
+    ) {
+      return {
+        xPct: Math.max(0.06, Math.min(0.94, parsed.xPct)),
+        yPct: Math.max(0.06, Math.min(0.94, parsed.yPct)),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_SUBTITLE_POS;
+}
+
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onOpenFile,
   onOpenRecent,
 }) => {
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const pauseTimerRef = useRef<number | null>(null);
   const lastSavedPosRef = useRef<number>(0);
+  const subtitleDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startXPct: number;
+    startYPct: number;
+    stageWidth: number;
+    stageHeight: number;
+    halfWidthPct: number;
+    halfHeightPct: number;
+  } | null>(null);
 
   const media = useAppStore((s) => s.media);
   const recentVideos = useAppStore((s) => s.recentVideos);
@@ -77,6 +116,80 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const [hasVideoError, setHasVideoError] = useState(false);
   const [inShadowingPause, setInShadowingPause] = useState(false);
+  const [subtitlePos, setSubtitlePos] = useState<{ xPct: number; yPct: number }>(
+    readInitialSubtitlePos
+  );
+  const [isDraggingSubtitle, setIsDraggingSubtitle] = useState(false);
+
+  const persistSubtitlePos = (pos: { xPct: number; yPct: number }) => {
+    try {
+      localStorage.setItem(SUBTITLE_POS_STORAGE_KEY, JSON.stringify(pos));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleSubtitlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const stage = stageRef.current;
+    if (!stage) return;
+    const stageRect = stage.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+    const pillRect = e.currentTarget.getBoundingClientRect();
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+    subtitleDragRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startXPct: subtitlePos.xPct,
+      startYPct: subtitlePos.yPct,
+      stageWidth: stageRect.width,
+      stageHeight: stageRect.height,
+      halfWidthPct: Math.min(0.44, pillRect.width / 2 / stageRect.width),
+      halfHeightPct: Math.min(0.44, pillRect.height / 2 / stageRect.height),
+    };
+    setIsDraggingSubtitle(true);
+  };
+
+  const handleSubtitlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = subtitleDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+
+    const dxPct = (e.clientX - drag.startClientX) / drag.stageWidth;
+    const dyPct = (e.clientY - drag.startClientY) / drag.stageHeight;
+    const minX = Math.max(0.05, drag.halfWidthPct + 0.015);
+    const maxX = Math.min(0.95, 1 - drag.halfWidthPct - 0.015);
+    const minY = Math.max(0.06, drag.halfHeightPct + 0.02);
+    const maxY = Math.min(0.94, 1 - drag.halfHeightPct - 0.02);
+
+    const nextX =
+      minX <= maxX ? Math.max(minX, Math.min(maxX, drag.startXPct + dxPct)) : 0.5;
+    const nextY =
+      minY <= maxY ? Math.max(minY, Math.min(maxY, drag.startYPct + dyPct)) : 0.89;
+
+    setSubtitlePos({ xPct: nextX, yPct: nextY });
+  };
+
+  const handleSubtitlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = subtitleDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    subtitleDragRef.current = null;
+    setIsDraggingSubtitle(false);
+    setSubtitlePos((current) => {
+      persistSubtitlePos(current);
+      return current;
+    });
+  };
+
+  const handleSubtitleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    setSubtitlePos(DEFAULT_SUBTITLE_POS);
+    persistSubtitlePos(DEFAULT_SUBTITLE_POS);
+  };
 
   const activeSegIdx = useMemo(
     () => findActiveSegmentIndex(segments, currentTime),
@@ -418,7 +531,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {/* Video Stage */}
-      <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-black">
+      <div
+        ref={stageRef}
+        className="relative flex flex-1 items-center justify-center overflow-hidden bg-black"
+      >
         <video
           ref={videoRef}
           key={media.media_url}
@@ -457,51 +573,85 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           )}
         </AnimatePresence>
 
-        {/* Liquid Glass Subtitle Overlay */}
-        <AnimatePresence mode="wait">
-          {activeSegment && subtitleOverlayMode !== "hide" && (
-            <motion.div
-              key={activeSegment.segment_index}
-              initial={{ opacity: 0, y: 6, scale: 0.985 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 4, scale: 0.99 }}
-              transition={TRANSITION_FAST}
-              className="pointer-events-auto absolute right-6 bottom-5 left-6 flex justify-center"
-            >
-              <div
-                className={`liquid-glass-subtitle max-w-[90%] rounded-2xl border border-white/15 px-4.5 py-2 text-center text-base leading-relaxed font-medium text-white transition duration-200 ${
-                  subtitleOverlayMode === "blur"
-                    ? "cursor-help select-none blur-md hover:blur-none"
-                    : ""
-                }`}
-                title={subtitleOverlayMode === "blur" ? t("player.blurTooltip") : undefined}
+        {/* Draggable Liquid Glass Subtitle Overlay */}
+        {activeSegment && subtitleOverlayMode !== "hide" && (
+          <div
+            style={{
+              left: `${subtitlePos.xPct * 100}%`,
+              top: `${subtitlePos.yPct * 100}%`,
+              transform: "translate(-50%, -50%)",
+            }}
+            onPointerDown={handleSubtitlePointerDown}
+            onPointerMove={handleSubtitlePointerMove}
+            onPointerUp={handleSubtitlePointerEnd}
+            onPointerCancel={handleSubtitlePointerEnd}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={handleSubtitleDoubleClick}
+            title={
+              subtitleOverlayMode === "blur"
+                ? `${t("player.blurTooltip")} · ${t("player.subtitleDragHint")}`
+                : t("player.subtitleDragHint")
+            }
+            className={`group pointer-events-auto absolute z-20 max-w-[90%] select-none touch-none ${
+              isDraggingSubtitle ? "cursor-grabbing" : "cursor-grab"
+            }`}
+          >
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeSegment.segment_index}
+                initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 4, scale: 0.99 }}
+                transition={TRANSITION_FAST}
               >
-                {showFurigana && furiganaMap[activeSegment.segment_index] ? (
-                  <RubyText
-                    text={activeSegment.text}
-                    rubyTokens={furiganaMap[activeSegment.segment_index]}
-                    variant="overlay"
-                  />
-                ) : activeSegment.text.includes("\n") ? (
-                  activeSegment.text.split("\n").map((line, lineIdx) => (
-                    <div
-                      key={lineIdx}
-                      className={
-                        lineIdx === 0
-                          ? ""
-                          : "mt-0.5 text-sm font-normal text-white/80"
-                      }
-                    >
-                      {line}
-                    </div>
-                  ))
-                ) : (
-                  activeSegment.text
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+                <div
+                  className={`liquid-glass-subtitle relative rounded-2xl border px-4.5 py-2 text-center text-base leading-relaxed font-medium text-white transition duration-200 ${
+                    isDraggingSubtitle
+                      ? "border-mint/70 ring-1 ring-mint/45"
+                      : "border-white/15 hover:border-white/30"
+                  } ${
+                    subtitleOverlayMode === "blur"
+                      ? "blur-md hover:blur-none"
+                      : ""
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 rounded-full border border-white/20 bg-black/80 px-1.5 py-0.5 text-white/70 transition-opacity duration-150 ${
+                      isDraggingSubtitle
+                        ? "opacity-100 text-mint"
+                        : "opacity-0 group-hover:opacity-100"
+                    }`}
+                  >
+                    <GripHorizontal className="h-3 w-3" />
+                  </span>
+                  {showFurigana && furiganaMap[activeSegment.segment_index] ? (
+                    <RubyText
+                      text={activeSegment.text}
+                      rubyTokens={furiganaMap[activeSegment.segment_index]}
+                      variant="overlay"
+                    />
+                  ) : activeSegment.text.includes("\n") ? (
+                    reflowSubtitleLines(activeSegment.text).map((line, lineIdx) => (
+                      <div
+                        key={lineIdx}
+                        className={
+                          lineIdx === 0
+                            ? ""
+                            : "mt-0.5 text-sm font-normal text-white/80"
+                        }
+                      >
+                        {line}
+                      </div>
+                    ))
+                  ) : (
+                    activeSegment.text
+                  )}
+                </div>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        )}
       </div>
 
       {/* Liquid Glass Control Deck */}

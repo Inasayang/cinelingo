@@ -44,6 +44,7 @@ export const en: Record<TranslationKey, string> = {
     "Video playback failed: this browser engine does not support the codec (e.g. MKV/AC3/DTS). Please use MP4 (H.264+AAC) or WebM.",
   "player.shadowingPause": "Shadowing pause ({sec}s)...",
   "player.blurTooltip": "Blind listening mode: hover to reveal subtitle",
+  "player.subtitleDragHint": "Drag to move subtitle; double-click to reset position",
   "player.prevSentence": "Previous sentence (↑)",
   "player.playPause": "Play / Pause (Space)",
   "player.replaySentence": "Replay current sentence (R)",

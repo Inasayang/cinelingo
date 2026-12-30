@@ -835,11 +835,87 @@ fn decode_wvtt_sample(payload: &[u8]) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineScript {
+    Japanese,
+    Korean,
+    Chinese,
+    Western,
+}
+
+fn classify_line_script(line: &str) -> LineScript {
+    let mut has_kana = false;
+    let mut has_hangul = false;
+    let mut has_han = false;
+    for ch in line.chars() {
+        match ch {
+            '\u{3040}'..='\u{30FF}' | '\u{FF65}'..='\u{FF9F}' => has_kana = true,
+            '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' => has_hangul = true,
+            '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{3005}' => has_han = true,
+            _ => {}
+        }
+    }
+    if has_kana {
+        LineScript::Japanese
+    } else if has_hangul {
+        LineScript::Korean
+    } else if has_han {
+        LineScript::Chinese
+    } else {
+        LineScript::Western
+    }
+}
+
+fn starts_with_dialogue_dash(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with("- ")
+        || trimmed.starts_with("– ")
+        || trimmed.starts_with("— ")
+        || trimmed.starts_with('－')
+}
+
+/// Reflows hard-wrapped same-language lines (e.g. two wrapped English lines in a movie cue)
+/// while preserving bilingual splits (e.g. English + Chinese, Japanese + Chinese) and
+/// multi-speaker dialogue lines starting with a dash.
 fn normalize_cue_text(raw: &str) -> String {
-    raw.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .trim()
-        .to_string()
+    let cleaned = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let raw_lines: Vec<&str> = cleaned
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    if raw_lines.len() <= 1 {
+        return raw_lines.first().copied().unwrap_or("").to_string();
+    }
+
+    let mut merged: Vec<(LineScript, String)> = Vec::with_capacity(raw_lines.len());
+    for line in raw_lines {
+        let script = classify_line_script(line);
+        if let Some((prev_script, prev_text)) = merged.last_mut() {
+            if *prev_script == script && !starts_with_dialogue_dash(line) {
+                match script {
+                    LineScript::Western | LineScript::Korean => {
+                        if !prev_text.ends_with('-') {
+                            prev_text.push(' ');
+                        }
+                        prev_text.push_str(line);
+                    }
+                    LineScript::Chinese | LineScript::Japanese => {
+                        prev_text.push_str(line);
+                    }
+                }
+                continue;
+            }
+        }
+        merged.push((script, line.to_string()));
+    }
+
+    merged
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn read_u16_be(data: &[u8], offset: usize) -> Option<u16> {
@@ -1035,7 +1111,7 @@ mod tests {
                 SubtitleCue {
                     start: 0.0,
                     end: 2.0,
-                    text: "Hello\nWorld".to_string(),
+                    text: "Hello World".to_string(),
                 },
                 SubtitleCue {
                     start: 3.0,
@@ -1043,6 +1119,23 @@ mod tests {
                     text: "Second line".to_string(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn reflows_wrapped_same_language_lines_while_keeping_bilingual_and_dialogue() {
+        let raw = "to chase a higher glory and serve\nin the United States Marine Corps.\n为了追求更高的荣耀加入美国海军陆战队";
+        assert_eq!(
+            normalize_cue_text(raw),
+            "to chase a higher glory and serve in the United States Marine Corps.\n为了追求更高的荣耀加入美国海军陆战队"
+        );
+        assert_eq!(
+            normalize_cue_text("- Hello.\n- Hi there."),
+            "- Hello.\n- Hi there."
+        );
+        assert_eq!(
+            normalize_cue_text("おはようございます\n早上好"),
+            "おはようございます\n早上好"
         );
     }
 
@@ -1082,7 +1175,7 @@ mod tests {
         let vttc = make_box(b"vttc", &payl);
         assert_eq!(
             decode_wvtt_sample(&vttc),
-            Some("WebVTT line 1\nWebVTT line 2".to_string())
+            Some("WebVTT line 1 WebVTT line 2".to_string())
         );
 
         let vtte = make_box(b"vtte", &[]);

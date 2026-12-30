@@ -5,6 +5,7 @@ import {
   formatLanguageShortLabel,
   formatTranscriptTime,
   getModelCachedLanguages,
+  reflowSubtitleLines,
   resolveLanguageOnModelChange,
 } from "./transcript";
 
@@ -123,5 +124,27 @@ describe("formatTranscriptTime", () => {
     expect(formatTranscriptTime("")).toBe("");
     expect(formatTranscriptTime("   ")).toBe("");
     expect(formatTranscriptTime("not-a-timestamp")).toBe("");
+  });
+});
+
+describe("reflowSubtitleLines", () => {
+  test("merges hard-wrapped English lines while keeping Chinese translation on a separate line", () => {
+    const raw =
+      "to chase a higher glory and serve\nin the United States Marine Corps.\n为了追求更高的荣耀加入美国海军陆战队";
+    expect(reflowSubtitleLines(raw)).toEqual([
+      "to chase a higher glory and serve in the United States Marine Corps.",
+      "为了追求更高的荣耀加入美国海军陆战队",
+    ]);
+  });
+
+  test("preserves multi-speaker dialogue dashes and Japanese/Chinese bilingual splits", () => {
+    expect(reflowSubtitleLines("- Hello.\n- Hi there.")).toEqual([
+      "- Hello.",
+      "- Hi there.",
+    ]);
+    expect(reflowSubtitleLines("おはようございます\n早上好")).toEqual([
+      "おはようございます",
+      "早上好",
+    ]);
   });
 });

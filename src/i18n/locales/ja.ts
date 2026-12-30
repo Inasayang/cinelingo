@@ -44,6 +44,7 @@ export const ja: Record<TranslationKey, string> = {
     "動画の再生に失敗しました：現在のブラウザエンジンはこのコーデック（MKV/AC3/DTSなど）に対応していません。MP4 (H.264+AAC) または WebM を推奨します。",
   "player.shadowingPause": "シャドーイング休止中 ({sec}s)...",
   "player.blurTooltip": "リスニング練習モード：カーソルを合わせて字幕を表示",
+  "player.subtitleDragHint": "ドラッグで字幕位置を移動・ダブルクリックで初期位置に戻す",
   "player.prevSentence": "前の文 (↑)",
   "player.playPause": "再生 / 一時停止 (Space)",
   "player.replaySentence": "現在の文をリプレイ (R)",

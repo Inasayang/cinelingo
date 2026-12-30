@@ -88,3 +88,49 @@ export function formatTranscriptTime(iso: string): string {
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${month}-${day} ${hours}:${minutes}`;
 }
+
+type LineScript = "ja" | "ko" | "zh" | "western";
+
+function classifyLineScript(line: string): LineScript {
+  if (/[\u3040-\u30FF\uFF65-\uFF9F]/.test(line)) return "ja";
+  if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(line)) return "ko";
+  if (/[\u4E00-\u9FFF\u3400-\u4DBF\u3005]/.test(line)) return "zh";
+  return "western";
+}
+
+function startsWithDialogueDash(line: string): boolean {
+  return /^(?:[-–—]\s|－)/.test(line.trimStart());
+}
+
+/**
+ * Reflows hard-wrapped same-language lines (e.g. wrapped English movie subtitles)
+ * while preserving bilingual splits and multi-speaker dialogue dashes.
+ */
+export function reflowSubtitleLines(text: string): string[] {
+  const rawLines = text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  if (rawLines.length <= 1) return rawLines;
+
+  const merged: { script: LineScript; text: string }[] = [];
+  for (const line of rawLines) {
+    const script = classifyLineScript(line);
+    const prev = merged[merged.length - 1];
+    if (prev && prev.script === script && !startsWithDialogueDash(line)) {
+      if (script === "western" || script === "ko") {
+        prev.text = prev.text.endsWith("-")
+          ? `${prev.text}${line}`
+          : `${prev.text} ${line}`;
+      } else {
+        prev.text = `${prev.text}${line}`;
+      }
+      continue;
+    }
+    merged.push({ script, text: line });
+  }
+  return merged.map((m) => m.text);
+}

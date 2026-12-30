@@ -40,6 +40,7 @@ export const zh = {
     "视频播放失败：当前浏览器内核不支持此编码格式（例如 MKV/AC3/DTS），建议使用 MP4 (H.264+AAC) 或 WebM。",
   "player.shadowingPause": "跟读停顿中 ({sec}s)...",
   "player.blurTooltip": "盲听模式：悬停鼠标查看字幕",
+  "player.subtitleDragHint": "按住拖动调整字幕位置，双击恢复默认位置",
   "player.prevSentence": "上一句 (↑)",
   "player.playPause": "播放 / 暂停 (Space)",
   "player.replaySentence": "重播当前句 (R)",
