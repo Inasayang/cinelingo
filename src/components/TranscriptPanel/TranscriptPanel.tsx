@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   Bookmark,
@@ -43,6 +44,7 @@ import type {
   ExportFormat,
   TranscriptSegment,
 } from "../../types";
+import { TRANSITION_FAST } from "../../utils/motion";
 import {
   findActiveSegmentIndex,
   formatBytes,
@@ -54,6 +56,19 @@ import {
   getModelCachedLanguages,
   resolveLanguageOnModelChange,
 } from "../../utils/transcript";
+import {
+  AnimatedCollapse,
+  AnimatedDropdown,
+  AnimatedSelect,
+  type AnimatedSelectGroup,
+  type AnimatedSelectOption,
+} from "../ui/AnimatedPrimitives";
+import {
+  AnimatedProgressBar,
+  BorderBeam,
+  NumberTicker,
+  ShimmerButton,
+} from "../ui/MagicEffects";
 
 export const TranscriptPanel: React.FC = () => {
   const { locale, t } = useI18n();
@@ -172,6 +187,65 @@ export const TranscriptPanel: React.FC = () => {
     return groups.filter((g) => g.items.length > 0);
   }, [asrModels, t]);
 
+  const modelSelectGroups = useMemo<AnimatedSelectGroup<string>[]>(
+    () =>
+      asrModelsByCategory.map((group) => ({
+        key: group.key,
+        label: group.label,
+        options: group.items.map((m) => {
+          const cachedLangs = getModelCachedLanguages(cachedTranscripts, m.id);
+          const localizedMeta = getLocalizedModelMeta(m, locale);
+          const prefix =
+            cachedLangs.length > 1
+              ? t("transcript.modelOptionCachedMany", {
+                  count: cachedLangs.length,
+                })
+              : cachedLangs.length === 1
+                ? t("transcript.modelOptionCachedOne")
+                : m.downloaded
+                  ? "✓ "
+                  : "↓ ";
+          return {
+            value: m.id,
+            label: `${prefix}${m.name}`,
+            triggerLabel: `${prefix}${m.name} (${m.size_label} · ${localizedMeta.short_lang_hint})`,
+            meta: `${m.size_label} · ${localizedMeta.short_lang_hint}`,
+          };
+        }),
+      })),
+    [asrModelsByCategory, cachedTranscripts, locale, t]
+  );
+
+  const languageSelectOptions = useMemo<AnimatedSelectOption<string>[]>(
+    () =>
+      languageOptions.map((opt) => {
+        const hasForLang =
+          findCachedTranscript(cachedTranscripts, selectedModelId, opt.value) !== null;
+        return {
+          value: opt.value,
+          label: `${opt.label}${hasForLang ? t("transcript.langOptionCachedSuffix") : ""}`,
+        };
+      }),
+    [languageOptions, cachedTranscripts, selectedModelId, t]
+  );
+
+  const gpuLimitSelectOptions = useMemo<AnimatedSelectOption<number>[]>(() => {
+    const opts: AnimatedSelectOption<number>[] = gpuLoadPresets.map((preset) => ({
+      value: preset.value,
+      label: preset.label,
+    }));
+    const hasCustom = !gpuLoadPresets.some(
+      (preset) => preset.value === gpuLoadLimitPercent
+    );
+    if (hasCustom) {
+      opts.push({
+        value: gpuLoadLimitPercent,
+        label: t("transcript.gpuLimitCustom", { percent: gpuLoadLimitPercent }),
+      });
+    }
+    return opts;
+  }, [gpuLoadPresets, gpuLoadLimitPercent, t]);
+
   const selectedModel = useMemo(
     () => asrModels.find((m) => m.id === selectedModelId) ?? asrModels[0] ?? null,
     [asrModels, selectedModelId]
@@ -270,9 +344,6 @@ export const TranscriptPanel: React.FC = () => {
   const isPaused = isRunning && asrStage === "paused";
   const isPausing = isRunning && asrStage === "pausing";
   const isDecoding = decodeTaskId !== null;
-  const hasCustomGpuLimit = !gpuLoadPresets.some(
-    (preset) => preset.value === gpuLoadLimitPercent
-  );
   const bookmarkedCount = useMemo(
     () => segments.filter((s) => s.bookmarked).length,
     [segments]
@@ -537,23 +608,23 @@ export const TranscriptPanel: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full flex-col bg-zinc-50 dark:bg-zinc-950">
+    <div className="flex h-full flex-col bg-white dark:bg-black">
       {/* 2-Step Decoupled Audio Decode & ASR Bar (Collapsible) */}
-      {asrPanelCollapsed ? (
+      <AnimatedCollapse open={asrPanelCollapsed}>
         <button
           type="button"
           onClick={toggleAsrPanelCollapsed}
           title={t("transcript.expandPanel")}
-          className="group flex w-full items-center justify-between gap-2 border-b border-zinc-200 bg-white/90 px-3 py-2 text-left text-xs transition hover:bg-zinc-100/80 dark:border-zinc-800/80 dark:bg-zinc-900/70 dark:hover:bg-zinc-800/70"
+          className="group flex w-full items-center justify-between gap-2 border-b border-charcoal/12 bg-white/90 px-3 py-2 text-left text-xs backdrop-blur-sm transition hover:bg-charcoal/[0.04] dark:border-muted/30 dark:bg-black/70 dark:hover:bg-charcoal/50"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-              <Sparkles className="h-3 w-3 text-indigo-500 dark:text-indigo-400" />
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-charcoal/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-charcoal dark:bg-charcoal dark:text-white">
+              <Sparkles className="h-3 w-3 text-mint" />
               <span className="max-w-[180px] truncate">
                 {selectedModel?.name ?? selectedModelId}
               </span>
             </span>
-            <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
+            <span className="shrink-0 text-[11px] text-muted dark:text-white/60">
               {getShortLanguageLabel(selectedLanguage, locale)}
             </span>
 
@@ -561,8 +632,8 @@ export const TranscriptPanel: React.FC = () => {
               <span
                 className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium ${
                   isPaused || isPausing
-                    ? "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
-                    : "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                    ? "bg-cream/80 text-charcoal dark:bg-honey/15 dark:text-honey"
+                    : "bg-mint/20 text-charcoal dark:bg-mint/15 dark:text-mint"
                 }`}
               >
                 {isPaused ? (
@@ -570,17 +641,17 @@ export const TranscriptPanel: React.FC = () => {
                 ) : (
                   <Loader2 className="h-3 w-3 animate-spin" />
                 )}
-                <span>{Math.round(asrProgress * 100)}%</span>
+                <NumberTicker value={Math.round(asrProgress * 100)} suffix="%" />
               </span>
             ) : isDecoding ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+              <span className="inline-flex items-center gap-1 rounded-md bg-mint/20 px-1.5 py-0.5 font-mono text-[11px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
                 <Loader2 className="h-3 w-3 animate-spin" />
-                <span>{Math.round(decodeProgress * 100)}%</span>
+                <NumberTicker value={Math.round(decodeProgress * 100)} suffix="%" />
               </span>
             ) : asrError || decodeError ? (
-              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-500 dark:text-red-400" />
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-crimson dark:text-softred" />
             ) : segments.length > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+              <span className="inline-flex items-center gap-1 rounded-md bg-mint/20 px-1.5 py-0.5 text-[11px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
                 <Check className="h-3 w-3" />
                 <span>
                   {t("transcript.panelCollapsedCount", { count: segments.length })}
@@ -589,31 +660,36 @@ export const TranscriptPanel: React.FC = () => {
             ) : null}
           </div>
 
-          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-zinc-500 transition group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-100">
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted transition group-hover:text-black dark:text-white/60 dark:group-hover:text-white">
             <span>{t("transcript.expandPanel")}</span>
-            <ChevronDown className="h-3.5 w-3.5" />
+            <ChevronDown className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-y-0.5" />
           </span>
         </button>
-      ) : (
-        <div className="border-b border-zinc-200 bg-white/90 px-3 pt-3 pb-1.5 dark:border-zinc-800/80 dark:bg-zinc-900/60">
+      </AnimatedCollapse>
+
+      <AnimatedCollapse open={!asrPanelCollapsed}>
+        <div className="border-b border-charcoal/12 bg-white/95 px-3 pt-3 pb-1.5 backdrop-blur-sm dark:border-muted/30 dark:bg-black/60">
         {/* Step 1 Strip: Decoupled 16kHz Audio Decode Cache */}
-        <div className="mb-2.5 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-2 dark:border-zinc-800/90 dark:bg-zinc-950/70">
+        <div className="relative mb-2.5 overflow-hidden rounded-xl border border-charcoal/15 bg-charcoal/[0.02] px-2.5 py-2 dark:border-muted/30 dark:bg-charcoal/35">
+          {isDecoding && (
+            <BorderBeam durationSec={3.2} color="#5ADF9F" borderWidth={1.5} />
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <span
                 className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tracking-tight ${
                   isDecoding
-                    ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500/30 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/40"
+                    ? "bg-mint/25 text-black ring-1 ring-mint dark:bg-mint/20 dark:text-mint dark:ring-mint/45"
                     : decodedAudio
-                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30"
-                      : "bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                      ? "bg-mint/20 text-charcoal ring-1 ring-mint/60 dark:bg-mint/15 dark:text-mint dark:ring-mint/35"
+                      : "bg-charcoal/10 text-charcoal dark:bg-charcoal dark:text-white/80"
                 }`}
               >
                 {t("transcript.step1Badge")}
               </span>
 
               {isDecoding ? (
-                <span className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs text-indigo-700 dark:text-indigo-300">
+                <span className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs text-charcoal dark:text-mint">
                   <span className="flex min-w-0 items-center gap-1.5 truncate">
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     <span className="truncate">
@@ -621,13 +697,15 @@ export const TranscriptPanel: React.FC = () => {
                         t("transcript.decodingDefault")}
                     </span>
                   </span>
-                  <span className="shrink-0 font-mono text-[11px]">
-                    {Math.round(decodeProgress * 100)}%
-                  </span>
+                  <NumberTicker
+                    value={Math.round(decodeProgress * 100)}
+                    suffix="%"
+                    className="shrink-0 font-mono text-[11px]"
+                  />
                 </span>
               ) : decodedAudio ? (
                 <span
-                  className="inline-flex min-w-0 items-center gap-1 truncate rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"
+                  className="inline-flex min-w-0 items-center gap-1 truncate rounded-md bg-mint/15 px-2 py-0.5 text-[11px] font-medium text-charcoal dark:bg-mint/12 dark:text-mint"
                   title={decodedAudio.wav_path}
                 >
                   <Check className="h-3 w-3 shrink-0" />
@@ -639,7 +717,7 @@ export const TranscriptPanel: React.FC = () => {
                   </span>
                 </span>
               ) : (
-                <span className="truncate text-[11px] text-zinc-500">
+                <span className="truncate text-[11px] text-muted dark:text-white/55">
                   {t("transcript.notDecodedHint")}
                 </span>
               )}
@@ -650,7 +728,7 @@ export const TranscriptPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleCancelDecode()}
-                  className="inline-flex items-center gap-1 rounded-md bg-red-600/90 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-500"
+                  className="inline-flex items-center gap-1 rounded-md bg-crimson px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-crimson/85 active:scale-95"
                 >
                   <Square className="h-3 w-3 fill-current" />
                   {t("transcript.stopDecode")}
@@ -662,7 +740,7 @@ export const TranscriptPanel: React.FC = () => {
                     disabled={!media || isRunning}
                     onClick={() => void handleDecodeAudio(true)}
                     title={t("transcript.redecodeTitle")}
-                    className="rounded-md border border-zinc-200 bg-white p-1 text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"
+                    className="rounded-md border border-charcoal/15 bg-white p-1 text-muted transition hover:border-charcoal/35 hover:text-black active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/60 dark:text-white/65 dark:hover:border-muted/70 dark:hover:text-white"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                   </button>
@@ -671,7 +749,7 @@ export const TranscriptPanel: React.FC = () => {
                     disabled={!media || isRunning}
                     onClick={() => void handleDeleteDecodedCache()}
                     title={t("transcript.deleteAudioCacheTitle")}
-                    className="rounded-md border border-zinc-200 bg-white p-1 text-zinc-500 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                    className="rounded-md border border-charcoal/15 bg-white p-1 text-muted transition hover:border-crimson/50 hover:bg-softred/15 hover:text-crimson active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/60 dark:text-white/65 dark:hover:border-crimson/50 dark:hover:bg-crimson/15 dark:hover:text-softred"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -681,7 +759,7 @@ export const TranscriptPanel: React.FC = () => {
                   type="button"
                   disabled={!media || isRunning}
                   onClick={() => void handleDecodeAudio(false)}
-                  className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200 dark:hover:bg-indigo-500/25"
+                  className="inline-flex items-center gap-1 rounded-md border border-mint/70 bg-mint/15 px-2.5 py-1 text-[11px] font-medium text-charcoal transition hover:bg-mint/25 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-mint/45 dark:bg-mint/15 dark:text-mint dark:hover:bg-mint/25"
                 >
                   <FileAudio className="h-3.5 w-3.5" />
                   {t("transcript.decodeAudio")}
@@ -691,18 +769,16 @@ export const TranscriptPanel: React.FC = () => {
           </div>
 
           {isDecoding && (
-            <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-              <div
-                className="h-full rounded-full bg-indigo-500 transition-all duration-200"
-                style={{
-                  width: `${Math.max(4, Math.round(decodeProgress * 100))}%`,
-                }}
-              />
-            </div>
+            <AnimatedProgressBar
+              progress={decodeProgress}
+              tone="mint"
+              heightClass="h-1"
+              className="mt-1.5"
+            />
           )}
 
           {!isDecoding && decodeError && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-500/30 dark:bg-red-950/40 dark:text-red-300">
+            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-crimson/40 bg-softred/15 px-2.5 py-1.5 text-[11px] text-crimson dark:bg-crimson/15 dark:text-softred">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="leading-relaxed">{decodeError}</span>
             </div>
@@ -714,81 +790,37 @@ export const TranscriptPanel: React.FC = () => {
           <span
             className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tracking-tight ${
               isPaused || isPausing
-                ? "bg-amber-50 text-amber-700 ring-1 ring-amber-500/30 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/40"
+                ? "bg-cream/80 text-charcoal ring-1 ring-honey dark:bg-honey/20 dark:text-honey dark:ring-honey/45"
                 : isRunning
-                  ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500/30 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/40"
-                  : "bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                  ? "bg-mint/25 text-black ring-1 ring-mint dark:bg-mint/20 dark:text-mint dark:ring-mint/45"
+                  : "bg-charcoal/10 text-charcoal dark:bg-charcoal dark:text-white/80"
             }`}
           >
             {t("transcript.step2Badge")}
           </span>
 
           {/* Model selection: categorized by Small / Medium / Large */}
-          <select
+          <AnimatedSelect
             value={selectedModelId}
             disabled={isRunning}
-            onChange={(e) => handleModelChange(e.target.value)}
-            className="min-w-[200px] flex-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-900 outline-none transition focus:border-indigo-500 disabled:opacity-50 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-100"
+            onChange={handleModelChange}
+            groups={modelSelectGroups}
             title={t("transcript.modelSelectTitle")}
-          >
-            {asrModelsByCategory.map((group) => (
-              <optgroup
-                key={group.key}
-                label={group.label}
-                className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-              >
-                {group.items.map((m) => {
-                  const cachedLangs = getModelCachedLanguages(cachedTranscripts, m.id);
-                  const localizedMeta = getLocalizedModelMeta(m, locale);
-                  const prefix =
-                    cachedLangs.length > 1
-                      ? t("transcript.modelOptionCachedMany", {
-                          count: cachedLangs.length,
-                        })
-                      : cachedLangs.length === 1
-                        ? t("transcript.modelOptionCachedOne")
-                        : m.downloaded
-                          ? "✓ "
-                          : "↓ ";
-                  return (
-                    <option
-                      key={m.id}
-                      value={m.id}
-                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                    >
-                      {prefix}
-                      {m.name} ({m.size_label} · {localizedMeta.short_lang_hint})
-                    </option>
-                  );
-                })}
-              </optgroup>
-            ))}
-          </select>
+            ariaLabel={t("transcript.modelSelectTitle")}
+            className="min-w-[200px] flex-1"
+            menuMinWidth={380}
+          />
 
           {/* Language selector */}
-          <select
+          <AnimatedSelect
             value={selectedLanguage}
             disabled={isRunning}
-            onChange={(e) => handleLanguageChange(e.target.value)}
-            className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-800 outline-none transition focus:border-indigo-500 disabled:opacity-50 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200"
+            onChange={handleLanguageChange}
+            options={languageSelectOptions}
             title={t("transcript.langSelectTitle")}
-          >
-            {languageOptions.map((opt) => {
-              const hasForLang =
-                findCachedTranscript(cachedTranscripts, selectedModelId, opt.value) !==
-                null;
-              return (
-                <option
-                  key={opt.value}
-                  value={opt.value}
-                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                >
-                  {opt.label}
-                  {hasForLang ? t("transcript.langOptionCachedSuffix") : ""}
-                </option>
-              );
-            })}
-          </select>
+            ariaLabel={t("transcript.langSelectTitle")}
+            menuMinWidth={200}
+          />
 
           {/* GPU / CPU acceleration toggle */}
           <button
@@ -796,10 +828,10 @@ export const TranscriptPanel: React.FC = () => {
             disabled={isRunning}
             onClick={() => setUseGpu(!useGpu)}
             title={useGpu ? t("transcript.gpuTitle") : t("transcript.cpuTitle")}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 disabled:opacity-50 ${
               useGpu
-                ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
-                : "border-zinc-300 bg-white text-zinc-600 hover:text-zinc-900 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+                ? "border-mint/70 bg-mint/15 text-charcoal hover:bg-mint/25 dark:border-mint/45 dark:bg-mint/15 dark:text-mint dark:hover:bg-mint/25"
+                : "border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/65 dark:hover:text-white"
             }`}
           >
             <Zap className="h-3.5 w-3.5" />
@@ -808,46 +840,28 @@ export const TranscriptPanel: React.FC = () => {
 
           {/* Dynamic GPU Load Limit selector (adjustable live mid-transcription) */}
           {useGpu && (
-            <div
+            <AnimatedSelect
+              value={gpuLoadLimitPercent}
+              onChange={(val) => void handleGpuLoadLimitChange(val)}
+              options={gpuLimitSelectOptions}
               title={t("transcript.gpuLimitTitle")}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+              ariaLabel={t("transcript.gpuLimitAria")}
+              menuMinWidth={150}
+              leadingIcon={
+                <Gauge
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    gpuLoadLimitPercent < 100
+                      ? "text-charcoal dark:text-mint"
+                      : "text-muted dark:text-white/60"
+                  }`}
+                />
+              }
+              triggerClassName={
                 gpuLoadLimitPercent < 100
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200"
-                  : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-400 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600"
-              }`}
-            >
-              <Gauge
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  gpuLoadLimitPercent < 100
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-zinc-500 dark:text-zinc-400"
-                }`}
-              />
-              <select
-                aria-label={t("transcript.gpuLimitAria")}
-                value={gpuLoadLimitPercent}
-                onChange={(e) => void handleGpuLoadLimitChange(Number(e.target.value))}
-                className="cursor-pointer bg-transparent pr-0.5 text-xs font-medium text-inherit outline-none"
-              >
-                {gpuLoadPresets.map((preset) => (
-                  <option
-                    key={preset.value}
-                    value={preset.value}
-                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                  >
-                    {preset.label}
-                  </option>
-                ))}
-                {hasCustomGpuLimit && (
-                  <option
-                    value={gpuLoadLimitPercent}
-                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                  >
-                    {t("transcript.gpuLimitCustom", { percent: gpuLoadLimitPercent })}
-                  </option>
-                )}
-              </select>
-            </div>
+                  ? "!border-mint/70 !bg-mint/15 !text-charcoal hover:!border-mint dark:!border-mint/45 dark:!bg-mint/15 dark:!text-mint"
+                  : ""
+              }
+            />
           )}
 
           {/* Start / Pause / Resume / Cancel buttons */}
@@ -857,7 +871,7 @@ export const TranscriptPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleResumeTranscribe()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500"
+                  className="inline-flex items-center gap-1 rounded-lg bg-mint px-2.5 py-1.5 text-xs font-semibold text-black transition hover:bg-mint/85"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   {t("transcript.resume")}
@@ -866,7 +880,7 @@ export const TranscriptPanel: React.FC = () => {
                 <button
                   type="button"
                   disabled
-                  className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-700 opacity-80 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+                  className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-honey bg-cream/70 px-2.5 py-1.5 text-xs font-medium text-charcoal opacity-80 dark:border-honey/45 dark:bg-honey/15 dark:text-honey"
                 >
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   {t("transcript.pausing")}
@@ -875,7 +889,7 @@ export const TranscriptPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handlePauseTranscribe()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-700 transition hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                  className="inline-flex items-center gap-1 rounded-lg border border-honey bg-cream/70 px-2.5 py-1.5 text-xs font-medium text-charcoal transition hover:bg-cream dark:border-honey/45 dark:bg-honey/15 dark:text-honey dark:hover:bg-honey/25"
                 >
                   <Pause className="h-3.5 w-3.5" />
                   {t("transcript.pause")}
@@ -885,21 +899,21 @@ export const TranscriptPanel: React.FC = () => {
                 type="button"
                 onClick={() => void handleCancelTranscribe()}
                 title={t("transcript.stopTitle")}
-                className="inline-flex items-center gap-1 rounded-lg bg-red-600/90 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-red-500"
+                className="inline-flex items-center gap-1 rounded-lg bg-crimson px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-crimson/85"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
                 {t("transcript.stop")}
               </button>
             </div>
           ) : selectedModel && !selectedModel.downloaded && !hasCachedTranscript ? (
-            <button
+            <ShimmerButton
               type="button"
               onClick={() => setShowModelModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500"
+              className="rounded-lg px-3.5 py-1.5 text-xs"
             >
               <Sparkles className="h-3.5 w-3.5" />
               {t("transcript.goDownloadModel")}
-            </button>
+            </ShimmerButton>
           ) : hasCachedTranscript ? (
             <div className="flex items-center gap-1.5">
               <button
@@ -913,7 +927,7 @@ export const TranscriptPanel: React.FC = () => {
                 }}
                 disabled={!media || isDecoding}
                 title={t("transcript.regenerateTitle")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-700 transition hover:border-amber-400 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200 dark:hover:border-amber-400/60 dark:hover:bg-amber-500/20"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-honey bg-cream/70 px-3 py-1.5 text-xs font-medium text-charcoal transition hover:bg-cream active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-honey/45 dark:bg-honey/15 dark:text-honey dark:hover:bg-honey/25"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t("transcript.regenerate")}
@@ -930,39 +944,39 @@ export const TranscriptPanel: React.FC = () => {
                 disabled={!media || isDecoding}
                 title={t("transcript.deleteTranscriptTitle")}
                 aria-label={t("transcript.deleteTranscriptTitle")}
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-charcoal/20 bg-white px-2.5 py-1.5 text-xs font-medium text-charcoal transition hover:border-crimson/50 hover:bg-softred/15 hover:text-crimson active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/80 dark:hover:border-crimson/50 dark:hover:bg-crimson/15 dark:hover:text-softred"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>{t("transcript.deleteBtn")}</span>
               </button>
             </div>
           ) : (
-            <button
+            <ShimmerButton
               type="button"
               onClick={() => void handleStartTranscribe(false)}
               disabled={!media || isDecoding || isLoadingCache}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-lg px-3.5 py-1.5 text-xs"
             >
               <Sparkles className="h-3.5 w-3.5" />
               {t("transcript.generateTranscript")}
-            </button>
+            </ShimmerButton>
           )}
         </div>
 
         {/* Selected model suitable-language & compute badge hint bar */}
         {selectedModel && selectedModelMeta && (
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-1.5 text-[11px] dark:border-zinc-800/80 dark:bg-zinc-950/60">
-            <span className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
-              <Languages className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-              <span className="text-zinc-500 dark:text-zinc-400">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-charcoal/12 bg-charcoal/[0.02] px-2.5 py-1.5 text-[11px] dark:border-muted/30 dark:bg-charcoal/35">
+            <span className="inline-flex items-center gap-1.5 text-charcoal dark:text-white/80">
+              <Languages className="h-3.5 w-3.5 shrink-0 text-mint" />
+              <span className="text-muted dark:text-white/55">
                 {t("transcript.suitableLanguages")}
               </span>
-              <span className="font-medium text-indigo-700 dark:text-indigo-200">
+              <span className="font-medium text-black dark:text-white">
                 {selectedModelMeta.supported_languages}
               </span>
             </span>
-            <span className="inline-flex items-center gap-2 text-zinc-500">
-              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:bg-zinc-800/90 dark:text-emerald-300/90">
+            <span className="inline-flex items-center gap-2 text-muted dark:text-white/60">
+              <span className="rounded bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
                 {selectedModelMeta.gpu_support}
               </span>
               <span>{selectedModelMeta.recommended_for}</span>
@@ -972,8 +986,8 @@ export const TranscriptPanel: React.FC = () => {
 
         {/* Quick-switch pills bar for all cached transcripts of this video */}
         {media && cachedTranscripts.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-1.5 text-[11px] dark:border-zinc-800/80 dark:bg-zinc-950/60">
-            <span className="shrink-0 text-zinc-500 dark:text-zinc-400">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-charcoal/12 bg-charcoal/[0.02] px-2.5 py-1.5 text-[11px] dark:border-muted/30 dark:bg-charcoal/35">
+            <span className="shrink-0 text-muted dark:text-white/60">
               {t("transcript.cachedPillsLabel")}
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -988,8 +1002,8 @@ export const TranscriptPanel: React.FC = () => {
                     key={`${meta.model_id}::${meta.language}`}
                     className={`inline-flex items-center rounded-full border text-[11px] font-medium transition ${
                       isCurrent
-                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-500/20 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200 dark:ring-emerald-500/20"
-                        : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                        ? "border-mint bg-mint/20 text-black dark:border-mint/60 dark:bg-mint/15 dark:text-mint"
+                        : "border-charcoal/20 bg-white text-charcoal hover:border-charcoal/40 hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/80 dark:hover:border-muted/70 dark:hover:text-white"
                     }`}
                   >
                     <button
@@ -1011,7 +1025,7 @@ export const TranscriptPanel: React.FC = () => {
                       className="inline-flex items-center gap-1 py-0.5 pr-1 pl-2.5 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {isCurrent && (
-                        <Check className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <Check className="h-3 w-3 shrink-0 text-charcoal dark:text-mint" />
                       )}
                       <span>
                         {modelName} · {langShort} ·{" "}
@@ -1020,7 +1034,7 @@ export const TranscriptPanel: React.FC = () => {
                         })}
                       </span>
                       {meta.bookmarked_count > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-300">
+                        <span className="inline-flex items-center gap-0.5 text-coral dark:text-honey">
                           <Bookmark className="h-2.5 w-2.5 fill-current" />
                           <span>{meta.bookmarked_count}</span>
                         </span>
@@ -1038,7 +1052,7 @@ export const TranscriptPanel: React.FC = () => {
                       }
                       title={t("transcript.deleteTranscriptTitle")}
                       aria-label={t("transcript.deleteTranscriptTitle")}
-                      className="mr-1 rounded-full p-0.5 text-zinc-400 transition hover:bg-red-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-500 dark:hover:bg-red-950/60 dark:hover:text-red-300"
+                      className="mr-1 rounded-full p-0.5 text-muted transition hover:bg-softred/25 hover:text-crimson disabled:cursor-not-allowed disabled:opacity-40 dark:text-white/55 dark:hover:bg-crimson/20 dark:hover:text-softred"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -1050,10 +1064,10 @@ export const TranscriptPanel: React.FC = () => {
         )}
 
         {/* Inline confirmation banner for regenerate / delete */}
-        {!isRunning && confirmAction?.type === "regenerate" && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/35 dark:text-amber-200">
+        <AnimatedCollapse open={!isRunning && confirmAction?.type === "regenerate"}>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-honey bg-cream/70 px-3 py-2 text-xs text-charcoal dark:border-honey/45 dark:bg-honey/15 dark:text-honey">
             <div className="flex min-w-0 flex-1 items-start gap-2">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-coral dark:text-honey" />
               <span className="leading-relaxed">
                 {bookmarkedCount > 0
                   ? t("transcript.confirmRegenerateWithBookmarks", {
@@ -1076,66 +1090,75 @@ export const TranscriptPanel: React.FC = () => {
                   setConfirmAction(null);
                   void handleStartTranscribe(true);
                 }}
-                className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-amber-500"
+                className="rounded-md bg-coral px-2.5 py-1 text-[11px] font-semibold text-black transition hover:bg-coral/85 active:scale-95"
               >
                 {t("transcript.confirmRegenerateBtn")}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmAction(null)}
-                className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
+                className="rounded-md border border-charcoal/20 bg-white px-2.5 py-1 text-[11px] text-charcoal transition hover:bg-charcoal/6 hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/80 dark:hover:bg-charcoal dark:hover:text-white"
               >
                 {t("transcript.cancelBtn")}
               </button>
             </div>
           </div>
-        )}
+        </AnimatedCollapse>
 
-        {!isRunning && confirmAction?.type === "delete" && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-200">
-            <div className="flex min-w-0 flex-1 items-start gap-2">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-              <span className="leading-relaxed">
-                {t("transcript.confirmDelete", {
-                  model:
-                    modelNameById.get(confirmAction.modelId) ??
-                    confirmAction.modelId,
-                  lang: getShortLanguageLabel(confirmAction.language, locale),
-                })}
-              </span>
+        <AnimatedCollapse open={!isRunning && confirmAction?.type === "delete"}>
+          {confirmAction?.type === "delete" && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-crimson/45 bg-softred/15 px-3 py-2 text-xs text-crimson dark:border-crimson/45 dark:bg-crimson/15 dark:text-softred">
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-crimson dark:text-softred" />
+                <span className="leading-relaxed">
+                  {t("transcript.confirmDelete", {
+                    model:
+                      modelNameById.get(confirmAction.modelId) ??
+                      confirmAction.modelId,
+                    lang: getShortLanguageLabel(confirmAction.language, locale),
+                  })}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleDeleteCachedTranscript(
+                      confirmAction.modelId,
+                      confirmAction.language
+                    )
+                  }
+                  className="rounded-md bg-crimson px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-crimson/85 active:scale-95"
+                >
+                  {t("transcript.confirmDeleteBtn")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="rounded-md border border-charcoal/20 bg-white px-2.5 py-1 text-[11px] text-charcoal transition hover:bg-charcoal/6 hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/80 dark:hover:bg-charcoal dark:hover:text-white"
+                >
+                  {t("transcript.cancelBtn")}
+                </button>
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  void handleDeleteCachedTranscript(
-                    confirmAction.modelId,
-                    confirmAction.language
-                  )
-                }
-                className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-500"
-              >
-                {t("transcript.confirmDeleteBtn")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmAction(null)}
-                className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
-              >
-                {t("transcript.cancelBtn")}
-              </button>
-            </div>
-          </div>
-        )}
+          )}
+        </AnimatedCollapse>
 
         {/* Status / Progress / Error banner */}
         {isRunning && (
-          <div className="mt-2.5">
+          <div className="relative mt-2.5 overflow-hidden rounded-xl border border-charcoal/15 bg-charcoal/[0.02] px-2.5 py-2 dark:border-muted/30 dark:bg-charcoal/35">
+            {!isPaused && (
+              <BorderBeam
+                durationSec={3.6}
+                color={isPausing ? "#FFD893" : "#5ADF9F"}
+                borderWidth={1.5}
+              />
+            )}
             <div
-              className={`mb-1 flex items-center justify-between gap-2 text-xs ${
+              className={`mb-1.5 flex items-center justify-between gap-2 text-xs ${
                 isPaused || isPausing
-                  ? "text-amber-700 dark:text-amber-300"
-                  : "text-indigo-700 dark:text-indigo-300"
+                  ? "text-charcoal dark:text-honey"
+                  : "text-charcoal dark:text-mint"
               }`}
             >
               <span className="flex min-w-0 items-center gap-1.5">
@@ -1153,38 +1176,39 @@ export const TranscriptPanel: React.FC = () => {
                         : t("transcript.statusRunningFallback"))}
                 </span>
                 {isPaused && (
-                  <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200/90 dark:ring-amber-500/30">
+                  <span className="shrink-0 rounded bg-cream/80 px-1.5 py-0.5 text-[10px] font-medium text-charcoal ring-1 ring-honey dark:bg-honey/15 dark:text-honey dark:ring-honey/40">
                     {t("transcript.pausedGpuReleased")}
                   </span>
                 )}
               </span>
               <span className="flex shrink-0 items-center gap-1.5">
                 {!isPaused && !isPausing && useGpu && gpuLoadLimitPercent < 100 && (
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 ring-1 ring-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
+                  <span className="rounded bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal ring-1 ring-mint/60 dark:bg-mint/15 dark:text-mint dark:ring-mint/35">
                     {t("transcript.throttleBadge", { percent: gpuLoadLimitPercent })}
                   </span>
                 )}
-                <span className="font-mono">{Math.round(asrProgress * 100)}%</span>
+                <NumberTicker
+                  value={Math.round(asrProgress * 100)}
+                  suffix="%"
+                  className="font-mono font-medium"
+                />
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-              <div
-                className={`h-full rounded-full transition-all duration-200 ${
-                  isPaused || isPausing ? "bg-amber-500" : "bg-indigo-500"
-                }`}
-                style={{ width: `${Math.max(4, Math.round(asrProgress * 100))}%` }}
-              />
-            </div>
+            <AnimatedProgressBar
+              progress={asrProgress}
+              tone={isPaused || isPausing ? "honey" : "mint"}
+              paused={isPaused}
+            />
           </div>
         )}
 
         {!isRunning && asrError && (
-          <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-950/40 dark:text-red-300">
+          <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-crimson/40 bg-softred/15 px-3 py-2 text-xs text-crimson dark:border-crimson/45 dark:bg-crimson/15 dark:text-softred">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="min-w-0 flex-1 space-y-1">
               <div className="leading-relaxed">{asrError}</div>
               {decodedAudio && (
-                <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <div className="text-[11px] font-medium text-charcoal dark:text-mint">
                   {t("transcript.audioCachePreservedHint")}
                 </div>
               )}
@@ -1195,7 +1219,7 @@ export const TranscriptPanel: React.FC = () => {
         {!isRunning &&
           !asrError &&
           (hasCachedTranscript || (asrStage === "done" && segments.length > 0)) && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-200">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mint/50 bg-mint/15 px-2.5 py-1.5 text-[11px] text-charcoal dark:border-mint/35 dark:bg-mint/12 dark:text-mint">
               <span className="truncate">
                 {fromCache
                   ? `${t("transcript.cachedLoaded", {
@@ -1228,30 +1252,30 @@ export const TranscriptPanel: React.FC = () => {
             type="button"
             onClick={toggleAsrPanelCollapsed}
             title={t("transcript.collapsePanel")}
-            className="inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            className="inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[11px] text-muted transition hover:bg-charcoal/8 hover:text-black dark:text-white/55 dark:hover:bg-white/10 dark:hover:text-white"
           >
             <ChevronUp className="h-3.5 w-3.5" />
             <span>{t("transcript.collapsePanel")}</span>
           </button>
         </div>
       </div>
-      )}
+      </AnimatedCollapse>
 
       {/* Search, filter & export bar */}
-      <div className="flex items-center gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800/70 dark:bg-zinc-950">
+      <div className="flex items-center gap-2 border-b border-charcoal/12 bg-charcoal/[0.02] px-3 py-2 dark:border-muted/30 dark:bg-black">
         <div className="relative flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted dark:text-white/45" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("transcript.searchPlaceholder")}
-            className="w-full rounded-lg border border-zinc-300 bg-white py-1 pr-7 pl-8 text-xs text-zinc-900 placeholder-zinc-400 outline-none focus:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-200 dark:placeholder-zinc-500"
+            className="w-full rounded-lg border border-charcoal/20 bg-white py-1 pr-7 pl-8 text-xs text-black placeholder-muted outline-none focus:border-mint dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:placeholder-white/45"
           />
           {searchQuery && (
             <button
               onClick={() => setSearchQuery("")}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300"
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted hover:text-black dark:text-white/50 dark:hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1262,8 +1286,8 @@ export const TranscriptPanel: React.FC = () => {
           onClick={() => setBookmarkedOnly(!bookmarkedOnly)}
           className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
             bookmarkedOnly
-              ? "bg-amber-100 text-amber-800 ring-1 ring-amber-400/60 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/40"
-              : "border border-zinc-300 bg-white text-zinc-600 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+              ? "bg-cream text-charcoal ring-1 ring-honey dark:bg-honey/20 dark:text-honey dark:ring-honey/50"
+              : "border border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/70 dark:hover:text-white"
           }`}
           title={t("transcript.bookmarkedOnlyTitle")}
         >
@@ -1282,8 +1306,8 @@ export const TranscriptPanel: React.FC = () => {
           }}
           className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
             autoScroll
-              ? "bg-indigo-100 text-indigo-800 ring-1 ring-indigo-400/60 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/40"
-              : "border border-zinc-300 bg-white text-zinc-600 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+              ? "bg-mint/25 text-black ring-1 ring-mint dark:bg-mint/20 dark:text-mint dark:ring-mint/50"
+              : "border border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/70 dark:hover:text-white"
           }`}
           title={
             autoScroll
@@ -1300,31 +1324,33 @@ export const TranscriptPanel: React.FC = () => {
           <button
             onClick={() => setExportMenuOpen((v) => !v)}
             disabled={segments.length === 0}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-950 disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:text-white"
+            className="inline-flex items-center gap-1 rounded-lg border border-charcoal/20 bg-white px-2.5 py-1 text-xs text-charcoal transition hover:border-charcoal/40 hover:text-black active:scale-95 disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/80 dark:hover:border-muted/65 dark:hover:text-white"
           >
             <Download className="h-3.5 w-3.5" />
             {t("transcript.exportBtn")}
           </button>
-          {exportMenuOpen && (
-            <div className="absolute right-0 z-30 mt-1 min-w-[10.5rem] rounded-xl border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
-              {(
-                [
-                  ["srt", t("transcript.exportSrt")],
-                  ["vtt", t("transcript.exportVtt")],
-                  ["txt", t("transcript.exportTxt")],
-                  ["md", t("transcript.exportMd")],
-                ] as [ExportFormat, string][]
-              ).map(([fmt, label]) => (
-                <button
-                  key={fmt}
-                  onClick={() => void handleExport(fmt)}
-                  className="w-full whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
+          <AnimatedDropdown
+            open={exportMenuOpen}
+            onClose={() => setExportMenuOpen(false)}
+            className="min-w-[10.5rem]"
+          >
+            {(
+              [
+                ["srt", t("transcript.exportSrt")],
+                ["vtt", t("transcript.exportVtt")],
+                ["txt", t("transcript.exportTxt")],
+                ["md", t("transcript.exportMd")],
+              ] as [ExportFormat, string][]
+            ).map(([fmt, label]) => (
+              <button
+                key={fmt}
+                onClick={() => void handleExport(fmt)}
+                className="w-full whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs text-charcoal transition hover:bg-mint/15 hover:text-black dark:text-white/85 dark:hover:bg-white/10 dark:hover:text-white"
+              >
+                {label}
+              </button>
+            ))}
+          </AnimatedDropdown>
         </div>
       </div>
 
@@ -1333,72 +1359,72 @@ export const TranscriptPanel: React.FC = () => {
         {filteredSegments.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
             {isLoadingCache && segments.length === 0 ? (
-              <div className="inline-flex items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
+              <div className="inline-flex items-center gap-2 text-sm font-medium text-charcoal dark:text-white/80">
+                <Loader2 className="h-4 w-4 animate-spin text-mint" />
                 <span>{t("transcript.loadingCache")}</span>
               </div>
             ) : !media ? (
               <>
-                <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                <div className="text-sm font-medium text-charcoal dark:text-white/80">
                   {t("transcript.emptyNoMediaTitle")}
                 </div>
-                <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-500">
+                <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-muted dark:text-white/55">
                   {t("transcript.emptyNoMediaSub")}
                 </p>
               </>
             ) : isPaused ? (
-              <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+              <div className="text-sm font-medium text-charcoal dark:text-white/80">
                 {t("transcript.emptyAsrPaused")}
               </div>
             ) : isRunning ? (
-              <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+              <div className="text-sm font-medium text-charcoal dark:text-white/80">
                 {asrStage === "starting"
                   ? t("transcript.emptyAsrStarting")
                   : t("transcript.emptyAsrRunning")}
               </div>
             ) : segments.length > 0 ? (
-              <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+              <div className="text-sm font-medium text-charcoal dark:text-white/80">
                 {t("transcript.emptyFilterNoMatch")}
               </div>
             ) : (
               <>
-                <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                <div className="text-sm font-medium text-black dark:text-white">
                   {t("transcript.emptyUncachedTitle", {
                     model: selectedModel?.name ?? selectedModelId,
                     lang: getShortLanguageLabel(selectedLanguage, locale),
                   })}
                 </div>
                 {cachedTranscripts.length > 0 ? (
-                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-muted dark:text-white/65">
                     {t("transcript.emptyUncachedOtherHint", {
                       count: cachedTranscripts.length,
                     })}
                   </p>
                 ) : (
-                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-zinc-500">
+                  <p className="mt-2 max-w-sm text-xs leading-relaxed text-muted dark:text-white/55">
                     {t("transcript.emptyUncachedDefaultHint")}
                   </p>
                 )}
                 <div className="mt-4">
                   {selectedModel && !selectedModel.downloaded ? (
-                    <button
+                    <ShimmerButton
                       type="button"
                       onClick={() => setShowModelModal(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500"
+                      className="rounded-lg px-4 py-2 text-xs"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       {t("transcript.goDownloadModel")}
-                    </button>
+                    </ShimmerButton>
                   ) : (
-                    <button
+                    <ShimmerButton
                       type="button"
                       disabled={isDecoding}
                       onClick={() => void handleStartTranscribe(false)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="rounded-lg px-4 py-2 text-xs"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       {t("transcript.generateNow")}
-                    </button>
+                    </ShimmerButton>
                   )}
                 </div>
               </>
@@ -1453,14 +1479,20 @@ export const TranscriptPanel: React.FC = () => {
                     className="pb-2"
                   >
                     <div
-                      className={`group rounded-xl border p-3 transition ${
+                      className={`group relative rounded-xl border p-3 transition-colors duration-200 ${
                         isActive
-                          ? "border-indigo-400 bg-indigo-50/90 shadow-sm shadow-indigo-500/10 dark:border-indigo-500/60 dark:bg-indigo-500/12"
+                          ? "border-mint bg-mint/12 shadow-xs ring-1 ring-mint/35 dark:border-mint/70 dark:bg-mint/12 dark:ring-mint/25"
                           : isLooped
-                            ? "border-amber-400/70 bg-amber-50/80 dark:border-amber-500/40 dark:bg-amber-500/8"
-                            : "border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/90 dark:border-zinc-800/70 dark:bg-zinc-900/45 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/80"
+                            ? "border-honey bg-cream/55 dark:border-honey/50 dark:bg-honey/10"
+                            : "border-charcoal/12 bg-white hover:border-charcoal/30 hover:bg-charcoal/[0.02] dark:border-muted/30 dark:bg-charcoal/35 dark:hover:border-muted/60 dark:hover:bg-charcoal/55"
                       }`}
                     >
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-1 rounded-r-full bg-mint"
+                        />
+                      )}
                       {/* Header row: timestamp + badges + actions */}
                       <div className="mb-1.5 flex items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1468,25 +1500,25 @@ export const TranscriptPanel: React.FC = () => {
                             onClick={() => requestSeek(seg.start)}
                             className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums transition ${
                               isActive
-                                ? "bg-indigo-600 text-white dark:bg-indigo-500"
-                                : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+                                ? "bg-mint font-semibold text-black"
+                                : "bg-charcoal/[0.07] text-muted hover:bg-charcoal/15 hover:text-black dark:bg-charcoal dark:text-white/70 dark:hover:bg-muted/50 dark:hover:text-white"
                             }`}
                           >
                             {formatTime(seg.start)}
                           </button>
 
                           {seg.language && (
-                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] uppercase text-zinc-600 dark:bg-zinc-800/90 dark:text-zinc-400">
+                            <span className="rounded bg-charcoal/[0.06] px-1.5 py-0.5 text-[10px] uppercase text-muted dark:bg-charcoal dark:text-white/65">
                               {seg.language}
                             </span>
                           )}
                           {emo && (
-                            <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
+                            <span className="rounded bg-cream/80 px-1.5 py-0.5 text-[10px] text-charcoal dark:bg-honey/15 dark:text-honey">
                               {emo}
                             </span>
                           )}
                           {evt && (
-                            <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+                            <span className="rounded bg-coral/20 px-1.5 py-0.5 text-[10px] text-charcoal dark:bg-coral/15 dark:text-coral">
                               {evt}
                             </span>
                           )}
@@ -1496,7 +1528,7 @@ export const TranscriptPanel: React.FC = () => {
                           <button
                             onClick={() => requestSeek(seg.start)}
                             title={t("transcript.playSentence")}
-                            className="rounded p-1 text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+                            className="rounded p-1 text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
                           >
                             <Play className="h-3.5 w-3.5" />
                           </button>
@@ -1516,8 +1548,8 @@ export const TranscriptPanel: React.FC = () => {
                             }
                             className={`rounded p-1 transition ${
                               isLooped
-                                ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-300"
-                                : "text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+                                ? "bg-mint/25 text-black dark:bg-mint/20 dark:text-mint"
+                                : "text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
                             }`}
                           >
                             <Repeat className="h-3.5 w-3.5" />
@@ -1533,8 +1565,8 @@ export const TranscriptPanel: React.FC = () => {
                             }
                             className={`rounded p-1 transition ${
                               seg.bookmarked
-                                ? "text-amber-500 dark:text-amber-400"
-                                : "text-zinc-500 hover:bg-zinc-200/80 hover:text-amber-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-amber-300"
+                                ? "text-coral dark:text-honey"
+                                : "text-muted hover:bg-charcoal/10 hover:text-coral dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-honey"
                             }`}
                           >
                             <Bookmark
@@ -1547,7 +1579,7 @@ export const TranscriptPanel: React.FC = () => {
                               setEditText(seg.text);
                             }}
                             title={t("transcript.editText")}
-                            className="rounded p-1 text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+                            className="rounded p-1 text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
@@ -1563,8 +1595,8 @@ export const TranscriptPanel: React.FC = () => {
                             title={t("transcript.addNote")}
                             className={`rounded p-1 transition ${
                               seg.note
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+                                ? "text-charcoal dark:text-mint"
+                                : "text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
                             }`}
                           >
                             <StickyNote className="h-3.5 w-3.5" />
@@ -1580,10 +1612,10 @@ export const TranscriptPanel: React.FC = () => {
                                 ? t("transcript.copied")
                                 : t("transcript.copyText")
                             }
-                            className="rounded p-1 text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+                            className="rounded p-1 text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
                           >
                             {copiedIndex === seg.segment_index ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                              <Check className="h-3.5 w-3.5 text-mint" />
                             ) : (
                               <Copy className="h-3.5 w-3.5" />
                             )}
@@ -1599,12 +1631,12 @@ export const TranscriptPanel: React.FC = () => {
                             onChange={(e) => setEditText(e.target.value)}
                             rows={2}
                             autoFocus
-                            className="w-full rounded-lg border border-indigo-400 bg-white p-2 text-sm text-zinc-900 outline-none dark:border-indigo-500/60 dark:bg-zinc-950 dark:text-zinc-100"
+                            className="w-full rounded-lg border border-mint bg-white p-2 text-sm text-black outline-none dark:border-mint/70 dark:bg-black dark:text-white"
                           />
                           <div className="flex justify-end gap-1.5">
                             <button
                               onClick={() => setEditingIndex(null)}
-                              className="rounded-md px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-200/80 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                              className="rounded-md px-2.5 py-1 text-xs text-muted hover:bg-charcoal/10 dark:text-white/65 dark:hover:bg-white/10"
                             >
                               {t("transcript.cancelBtn")}
                             </button>
@@ -1613,7 +1645,7 @@ export const TranscriptPanel: React.FC = () => {
                                 void persistSegmentUpdate(seg, { text: editText.trim() });
                                 setEditingIndex(null);
                               }}
-                              className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                              className="rounded-md bg-mint px-2.5 py-1 text-xs font-semibold text-black hover:bg-mint/85"
                             >
                               {t("transcript.save")}
                             </button>
@@ -1622,7 +1654,7 @@ export const TranscriptPanel: React.FC = () => {
                       ) : seg.words.length > 0 &&
                         !seg.words.some((w) => w.word.includes("\uFFFD")) ? (
                         <div
-                          className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100"
+                          className="text-sm leading-relaxed text-black dark:text-white"
                           onDoubleClick={() => {
                             setEditingIndex(seg.segment_index);
                             setEditText(seg.text);
@@ -1642,8 +1674,8 @@ export const TranscriptPanel: React.FC = () => {
                                   isCjk ? "mr-0 px-[1px]" : "mr-1 px-0.5"
                                 } inline-block cursor-pointer rounded transition ${
                                   isWordActive
-                                    ? "bg-indigo-600/20 text-indigo-950 dark:bg-indigo-500/40 dark:text-white"
-                                    : "hover:bg-zinc-200/80 dark:hover:bg-zinc-700/70"
+                                    ? "bg-mint/35 text-black dark:bg-mint/30 dark:text-white"
+                                    : "hover:bg-charcoal/10 dark:hover:bg-white/12"
                                 }`}
                                 title={t("transcript.jumpToWordTitle", {
                                   time: formatTime(w.start),
@@ -1661,7 +1693,7 @@ export const TranscriptPanel: React.FC = () => {
                             setEditingIndex(seg.segment_index);
                             setEditText(seg.text);
                           }}
-                          className="cursor-pointer text-sm leading-relaxed text-zinc-900 dark:text-zinc-100"
+                          className="cursor-pointer text-sm leading-relaxed text-black dark:text-white"
                         >
                           {seg.text}
                         </p>
@@ -1669,7 +1701,7 @@ export const TranscriptPanel: React.FC = () => {
 
                       {/* Existing note display or editor */}
                       {isNoteOpen ? (
-                        <div className="mt-2 space-y-1.5 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+                        <div className="mt-2 space-y-1.5 border-t border-charcoal/12 pt-2 dark:border-muted/30">
                           <input
                             type="text"
                             value={noteDraft}
@@ -1682,12 +1714,12 @@ export const TranscriptPanel: React.FC = () => {
                                 setNoteOpenIndex(null);
                               }
                             }}
-                            className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 outline-none focus:border-emerald-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:placeholder-zinc-500"
+                            className="w-full rounded-lg border border-charcoal/20 bg-white px-2.5 py-1.5 text-xs text-black placeholder-muted outline-none focus:border-mint dark:border-muted/40 dark:bg-black dark:text-white dark:placeholder-white/45"
                           />
                           <div className="flex justify-end gap-1.5">
                             <button
                               onClick={() => setNoteOpenIndex(null)}
-                              className="rounded px-2 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-200/80 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                              className="rounded px-2 py-0.5 text-[11px] text-muted hover:bg-charcoal/10 dark:text-white/65 dark:hover:bg-white/10"
                             >
                               {t("transcript.closeBtn")}
                             </button>
@@ -1696,7 +1728,7 @@ export const TranscriptPanel: React.FC = () => {
                                 void persistSegmentUpdate(seg, { note: noteDraft.trim() });
                                 setNoteOpenIndex(null);
                               }}
-                              className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] text-white hover:bg-emerald-500"
+                              className="rounded bg-mint px-2 py-0.5 text-[11px] font-semibold text-black hover:bg-mint/85"
                             >
                               {t("transcript.saveNote")}
                             </button>
@@ -1709,7 +1741,7 @@ export const TranscriptPanel: React.FC = () => {
                               setNoteOpenIndex(seg.segment_index);
                               setNoteDraft(seg.note);
                             }}
-                            className="mt-2 cursor-pointer rounded-lg bg-emerald-50 px-2.5 py-1 text-xs text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300/90"
+                            className="mt-2 cursor-pointer rounded-lg bg-cream/65 px-2.5 py-1 text-xs text-charcoal dark:bg-mint/12 dark:text-mint"
                           >
                             {t("transcript.notePrefix", { note: seg.note })}
                           </div>
@@ -1723,19 +1755,27 @@ export const TranscriptPanel: React.FC = () => {
           </div>
         )}
 
-        {/* Floating "back to active sentence" button */}
-        {!autoScroll && nearestFilteredRow >= 0 && (
-          <button
-            onClick={() => {
-              setAutoScroll(true);
-              scrollToRowCentered(nearestFilteredRow, true);
-            }}
-            className="absolute right-5 bottom-4 inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500"
-          >
-            <Crosshair className="h-3.5 w-3.5" />
-            {t("transcript.jumpToCurrent")}
-          </button>
-        )}
+        {/* Floating Liquid Glass "back to active sentence" button */}
+        <AnimatePresence>
+          {!autoScroll && nearestFilteredRow >= 0 && (
+            <motion.button
+              initial={{ opacity: 0, y: 12, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.94 }}
+              whileHover={{ scale: 1.03 }}
+              whileTap={{ scale: 0.96 }}
+              transition={TRANSITION_FAST}
+              onClick={() => {
+                setAutoScroll(true);
+                scrollToRowCentered(nearestFilteredRow, true);
+              }}
+              className="liquid-glass-pill absolute right-5 bottom-4 inline-flex items-center gap-1.5 rounded-full border border-white/40 px-3.5 py-1.5 text-xs font-semibold text-black"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              {t("transcript.jumpToCurrent")}
+            </motion.button>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );

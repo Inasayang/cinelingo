@@ -25,6 +25,12 @@ import {
 } from "../../services/tauri";
 import { useAppStore } from "../../stores/appStore";
 import { formatBytes } from "../../utils/time";
+import {
+  AnimatedCollapse,
+  AnimatedModal,
+  SlidingTabs,
+} from "../ui/AnimatedPrimitives";
+import { SpotlightCard } from "../ui/MagicEffects";
 
 const FALLBACK_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
@@ -91,18 +97,6 @@ export const SettingsModal: React.FC = () => {
       mountedRef.current = false;
     };
   }, []);
-
-  // Close on Escape key
-  useEffect(() => {
-    if (!show) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShow(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [show, setShow]);
 
   // Lazy-load system fonts & refresh directory info when modal opens; reset transient states on close
   useEffect(() => {
@@ -182,8 +176,6 @@ export const SettingsModal: React.FC = () => {
   }, [fontSearch]);
 
   const gpuPresets = useMemo(() => getGpuLoadPresets(locale), [locale]);
-
-  if (!show) return null;
 
   const hasActiveDownloads = Object.values(downloadProgress).some(
     (d) => d.status === "downloading"
@@ -396,26 +388,23 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm dark:bg-black/70"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          setShow(false);
-        }
-      }}
+    <AnimatedModal
+      open={show}
+      onClose={() => setShow(false)}
+      maxWidthClass="max-w-2xl"
+      className="max-h-[86vh]"
     >
-      <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
+        <div className="flex items-center justify-between border-b border-charcoal/12 px-5 py-4 dark:border-muted/30">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-mint/20 text-charcoal ring-1 ring-mint/40 dark:bg-mint/15 dark:text-mint dark:ring-mint/30">
               <Settings className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              <h2 className="text-base font-semibold text-black dark:text-white">
                 {t("settings.title")}
               </h2>
-              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="mt-0.5 text-xs text-muted dark:text-white/65">
                 {t("settings.subtitle")}
               </p>
             </div>
@@ -423,7 +412,7 @@ export const SettingsModal: React.FC = () => {
           <button
             onClick={() => setShow(false)}
             aria-label={t("transcript.closeBtn")}
-            className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+            className="rounded-lg p-1.5 text-muted transition hover:bg-charcoal/8 hover:text-black active:scale-95 dark:text-white/65 dark:hover:bg-white/10 dark:hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -433,85 +422,69 @@ export const SettingsModal: React.FC = () => {
         <div className="flex-1 space-y-6 overflow-y-auto p-5">
           {/* Section 1: Appearance & Language */}
           <section className="space-y-4">
-            <div className="flex items-center gap-2 border-b border-zinc-200 pb-2 dark:border-zinc-800/80">
-              <Palette className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-              <h3 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
+            <div className="flex items-center gap-2 border-b border-charcoal/12 pb-2 dark:border-muted/30">
+              <Palette className="h-3.5 w-3.5 text-mint" />
+              <h3 className="text-xs font-semibold tracking-wide text-charcoal dark:text-white">
                 {t("settings.sectionAppearance")}
               </h3>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {/* Theme Toggle */}
+              {/* Theme Toggle (Spring SlidingTabs) */}
               <div className="space-y-2">
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                <label className="block text-xs font-medium text-charcoal dark:text-white/85">
                   {t("settings.themeLabel")}
                 </label>
-                <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-950">
-                  <button
-                    type="button"
-                    onClick={() => setTheme("dark")}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      theme === "dark"
-                        ? "bg-indigo-600 text-white shadow-sm"
-                        : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                    }`}
-                  >
-                    <Moon className="h-3.5 w-3.5" />
-                    {t("settings.themeDark")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTheme("light")}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      theme === "light"
-                        ? "bg-indigo-600 text-white shadow-sm"
-                        : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                    }`}
-                  >
-                    <Sun className="h-3.5 w-3.5" />
-                    {t("settings.themeLight")}
-                  </button>
-                </div>
+                <SlidingTabs
+                  layoutId="settings-theme-tabs"
+                  gridColsClass="grid-cols-2"
+                  value={theme}
+                  onChange={setTheme}
+                  options={[
+                    {
+                      value: "dark",
+                      label: t("settings.themeDark"),
+                      icon: <Moon className="h-3.5 w-3.5" />,
+                    },
+                    {
+                      value: "light",
+                      label: t("settings.themeLight"),
+                      icon: <Sun className="h-3.5 w-3.5" />,
+                    },
+                  ]}
+                />
               </div>
 
-              {/* Interface Language */}
+              {/* Interface Language (Spring SlidingTabs) */}
               <div className="space-y-2">
-                <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  <Languages className="h-3.5 w-3.5 text-zinc-400" />
+                <label className="flex items-center gap-1.5 text-xs font-medium text-charcoal dark:text-white/85">
+                  <Languages className="h-3.5 w-3.5 text-muted dark:text-white/55" />
                   {t("settings.languageLabel")}
                 </label>
-                <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-950">
-                  {UI_LOCALE_OPTIONS.map((opt) => {
-                    const active = locale === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setLocale(opt.value)}
-                        className={`rounded-lg px-2 py-1.5 text-xs font-medium transition ${
-                          active
-                            ? "bg-indigo-600 text-white shadow-sm"
-                            : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SlidingTabs
+                  layoutId="settings-locale-tabs"
+                  gridColsClass="grid-cols-3"
+                  value={locale}
+                  onChange={setLocale}
+                  buttonClassName="px-2"
+                  options={UI_LOCALE_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: opt.label,
+                  }))}
+                />
               </div>
             </div>
 
             {/* Display Font Picker */}
-            <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <SpotlightCard className="space-y-2.5 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                  <Type className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <label className="flex items-center gap-1.5 text-xs font-medium text-charcoal dark:text-white">
+                  <Type className="h-3.5 w-3.5 text-mint" />
                   {t("settings.fontLabel")}
                 </label>
                 <div className="flex items-center gap-2">
                   {systemFonts !== null && (
-                    <span className="rounded-md bg-zinc-200/80 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                    <span className="rounded-md bg-charcoal/8 px-2 py-0.5 text-[11px] text-muted dark:bg-charcoal dark:text-white/70">
                       {t("settings.fontCount", { count: systemFonts.length })}
                     </span>
                   )}
@@ -519,7 +492,7 @@ export const SettingsModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setFontFamily("")}
-                      className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-indigo-500/50 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-indigo-500/50 dark:hover:text-white"
+                      className="inline-flex items-center gap-1 rounded-md border border-charcoal/15 bg-white px-2 py-0.5 text-[11px] font-medium text-charcoal transition hover:border-mint hover:text-black dark:border-muted/35 dark:bg-charcoal/60 dark:text-white/85 dark:hover:border-mint/70 dark:hover:text-white"
                     >
                       <RotateCcw className="h-3 w-3" />
                       {t("settings.fontReset")}
@@ -530,20 +503,20 @@ export const SettingsModal: React.FC = () => {
 
               {/* Search Input */}
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted dark:text-white/45" />
                 <input
                   type="text"
                   value={fontSearch}
                   onChange={(e) => setFontSearch(e.target.value)}
                   placeholder={t("settings.fontSearchPlaceholder")}
-                  className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-3 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                  className="w-full rounded-lg border border-charcoal/15 bg-white py-1.5 pl-8 pr-3 text-xs text-black placeholder:text-muted focus:border-mint focus:outline-none dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:placeholder:text-white/45"
                 />
               </div>
 
               {/* Virtualized Scrollable Font List (avoids mounting hundreds of font faces at once) */}
               <div
                 ref={fontListScrollRef}
-                className="h-44 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1.5 dark:border-zinc-800 dark:bg-zinc-900"
+                className="h-44 overflow-y-auto rounded-lg border border-charcoal/15 bg-white p-1.5 dark:border-muted/35 dark:bg-black/50"
               >
                 {/* Pinned Default Font Option */}
                 <button
@@ -552,25 +525,25 @@ export const SettingsModal: React.FC = () => {
                   style={{ fontFamily: FALLBACK_FONT_STACK }}
                   className={`mb-1 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition ${
                     fontFamily === ""
-                      ? "bg-indigo-500/10 font-medium text-indigo-700 ring-1 ring-inset ring-indigo-500/50 dark:bg-indigo-500/15 dark:text-indigo-200"
-                      : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      ? "bg-mint/20 font-medium text-black ring-1 ring-inset ring-mint dark:bg-mint/15 dark:text-mint"
+                      : "text-charcoal hover:bg-charcoal/6 dark:text-white/80 dark:hover:bg-white/8"
                   }`}
                 >
                   <span className="truncate">{t("settings.fontDefault")}</span>
                   {fontFamily === "" && (
-                    <Check className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                    <Check className="h-3.5 w-3.5 shrink-0 text-charcoal dark:text-mint" />
                   )}
                 </button>
 
                 {fontsLoading && (
-                  <div className="flex items-center justify-center gap-2 py-4 text-xs text-zinc-500">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+                  <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted dark:text-white/60">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-mint" />
                     <span>{t("settings.fontLoading")}</span>
                   </div>
                 )}
 
                 {!fontsLoading && fontsError && (
-                  <div className="rounded-md bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
+                  <div className="rounded-md bg-softred/15 px-2.5 py-2 text-xs text-crimson dark:bg-crimson/15 dark:text-softred">
                     {t("settings.fontLoadError")}
                   </div>
                 )}
@@ -578,7 +551,7 @@ export const SettingsModal: React.FC = () => {
                 {!fontsLoading && !fontsError && systemFonts !== null && (
                   <>
                     {filteredFonts.length === 0 ? (
-                      <div className="py-4 text-center text-xs text-zinc-500">
+                      <div className="py-4 text-center text-xs text-muted dark:text-white/55">
                         {t("settings.fontNoMatch")}
                       </div>
                     ) : (
@@ -611,13 +584,13 @@ export const SettingsModal: React.FC = () => {
                                 style={{ fontFamily: buildFontPreviewStack(name) }}
                                 className={`flex h-full w-full items-center justify-between rounded-md px-2.5 text-left text-xs transition ${
                                   active
-                                    ? "bg-indigo-500/10 font-medium text-indigo-700 ring-1 ring-inset ring-indigo-500/50 dark:bg-indigo-500/15 dark:text-indigo-200"
-                                    : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                                    ? "bg-mint/20 font-medium text-black ring-1 ring-inset ring-mint dark:bg-mint/15 dark:text-mint"
+                                    : "text-charcoal hover:bg-charcoal/6 dark:text-white/80 dark:hover:bg-white/8"
                                 }`}
                               >
                                 <span className="truncate">{name}</span>
                                 {active && (
-                                  <Check className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                                  <Check className="h-3.5 w-3.5 shrink-0 text-charcoal dark:text-mint" />
                                 )}
                               </button>
                             </div>
@@ -630,47 +603,49 @@ export const SettingsModal: React.FC = () => {
               </div>
 
               {/* Live Preview Box */}
-              <div className="rounded-lg border border-zinc-200 bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
-                <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+              <div className="rounded-lg border border-charcoal/15 bg-white px-3 py-2.5 dark:border-muted/35 dark:bg-black/50">
+                <div className="mb-1 flex items-center justify-between text-[11px] text-muted dark:text-white/60">
                   <span>{t("settings.fontPreviewLabel")}</span>
-                  <span className="truncate font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+                  <span className="truncate font-mono text-[10px] text-muted dark:text-white/45">
                     {fontFamily || t("settings.fontDefault")}
                   </span>
                 </div>
                 <p
                   style={{ fontFamily: buildFontPreviewStack(fontFamily) }}
-                  className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100"
+                  className="text-sm leading-relaxed text-black dark:text-white"
                 >
                   {t("settings.fontPreviewSample")}
                 </p>
               </div>
-            </div>
+            </SpotlightCard>
           </section>
 
           {/* Section 2: Storage Paths */}
           <section className="space-y-3.5">
-            <div className="flex items-center gap-2 border-b border-zinc-200 pb-2 dark:border-zinc-800/80">
-              <HardDrive className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-              <h3 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
+            <div className="flex items-center gap-2 border-b border-charcoal/12 pb-2 dark:border-muted/30">
+              <HardDrive className="h-3.5 w-3.5 text-mint" />
+              <h3 className="text-xs font-semibold tracking-wide text-charcoal dark:text-white">
                 {t("settings.sectionStorage")}
               </h3>
             </div>
 
-            {dirError && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-950/50 dark:text-red-300">
-                {dirError}
-              </div>
-            )}
+            <AnimatedCollapse open={!!dirError}>
+              {dirError && (
+                <div className="rounded-lg border border-crimson/40 bg-softred/15 px-3 py-2 text-xs text-crimson dark:bg-crimson/15 dark:text-softred">
+                  {dirError}
+                </div>
+              )}
+            </AnimatedCollapse>
 
             {/* Models Directory */}
-            <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <SpotlightCard className="space-y-2 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <span className="text-xs font-medium text-charcoal dark:text-white">
                     {t("settings.modelsDirLabel")}
                   </span>
                   {modelsOverview?.is_custom_models_dir && (
-                    <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                    <span className="rounded bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
                       {t("models.customBadge")}
                     </span>
                   )}
@@ -685,9 +660,9 @@ export const SettingsModal: React.FC = () => {
                         ? t("models.changeDirDisabled")
                         : t("models.changeDirTitle")
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:border-indigo-500/50 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-500/50 dark:hover:text-white"
+                    className="inline-flex items-center gap-1 rounded-lg border border-charcoal/20 bg-white px-2.5 py-1 text-xs text-charcoal transition hover:border-mint hover:text-black disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/85 dark:hover:border-mint/70 dark:hover:text-white"
                   >
-                    <FolderCog className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <FolderCog className="h-3.5 w-3.5 text-mint" />
                     {t("models.changeDir")}
                   </button>
                   {modelsOverview?.is_custom_models_dir && (
@@ -698,7 +673,7 @@ export const SettingsModal: React.FC = () => {
                       title={t("models.resetDefaultTitle", {
                         dir: modelsOverview.default_models_dir,
                       })}
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+                      className="inline-flex items-center gap-1 rounded-lg border border-charcoal/15 bg-white px-2 py-1 text-xs text-muted transition hover:border-charcoal/30 hover:text-black disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/65 dark:hover:border-muted/60 dark:hover:text-white"
                     >
                       <RotateCcw className="h-3 w-3" />
                       {t("models.resetDefault")}
@@ -707,36 +682,36 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
               <div
-                className="truncate rounded-lg border border-zinc-200/80 bg-white px-2.5 py-1.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                className="truncate rounded-lg border border-charcoal/15 bg-white px-2.5 py-1.5 font-mono text-[11px] text-charcoal dark:border-muted/35 dark:bg-black/50 dark:text-white/85"
                 title={modelsOverview?.models_dir ?? ""}
               >
                 {modelsOverview?.models_dir ?? "..."}
               </div>
-              <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+              <p className="text-[11px] leading-relaxed text-muted dark:text-white/60">
                 {t("settings.modelsDirHint")}
               </p>
 
               {pendingModelsDir && (
-                <div className="space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 dark:border-indigo-500/30 dark:bg-indigo-950/30">
+                <div className="space-y-2.5 rounded-lg border border-mint/50 bg-mint/10 p-2.5 dark:border-mint/35 dark:bg-mint/10">
                   <div className="space-y-1">
-                    <div className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                    <div className="text-[11px] font-medium text-charcoal dark:text-mint">
                       {t("settings.pendingPathLabel")}
                     </div>
                     <div
-                      className="truncate rounded-md border border-indigo-200/80 bg-white px-2 py-1 font-mono text-[11px] text-zinc-800 dark:border-indigo-500/25 dark:bg-zinc-900 dark:text-zinc-200"
+                      className="truncate rounded-md border border-charcoal/15 bg-white px-2 py-1 font-mono text-[11px] text-black dark:border-muted/35 dark:bg-black/60 dark:text-white"
                       title={pendingModelsDir.path}
                     >
                       {pendingModelsDir.path}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300">
+                    <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-charcoal dark:text-white/85">
                       <input
                         type="checkbox"
                         checked={migrateModels}
                         disabled={busyModels}
                         onChange={(e) => setMigrateModels(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700"
+                        className="h-3.5 w-3.5 rounded border-charcoal/25 accent-mint disabled:cursor-not-allowed disabled:opacity-50 dark:border-muted/50"
                       />
                       <span>{t("settings.migrateExistingModels")}</span>
                     </label>
@@ -745,7 +720,7 @@ export const SettingsModal: React.FC = () => {
                         type="button"
                         disabled={busyModels}
                         onClick={() => setPendingModelsDir(null)}
-                        className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        className="rounded-lg border border-charcoal/20 bg-white px-2.5 py-1 text-xs font-medium text-charcoal transition hover:bg-charcoal/6 disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/80 dark:hover:bg-charcoal"
                       >
                         {t("settings.cancel")}
                       </button>
@@ -753,7 +728,7 @@ export const SettingsModal: React.FC = () => {
                         type="button"
                         disabled={modelsActionDisabled}
                         onClick={() => void handleApplyModelsDir()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-mint px-2.5 py-1 text-xs font-semibold text-black shadow-2xs transition hover:bg-mint/85 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {busyModels && (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -772,15 +747,15 @@ export const SettingsModal: React.FC = () => {
               {!pendingModelsDir &&
                 modelsOverview?.is_custom_models_dir &&
                 modelsOverview.has_default_legacy_models && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 dark:border-amber-500/30 dark:bg-amber-950/30">
-                    <span className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-honey bg-cream/60 px-2.5 py-2 dark:border-honey/40 dark:bg-honey/12">
+                    <span className="text-[11px] leading-relaxed text-charcoal dark:text-honey">
                       {t("settings.legacyModelsHint")}
                     </span>
                     <button
                       type="button"
                       disabled={modelsActionDisabled}
                       onClick={() => void handleMigrateModelsFromDefault()}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-100/70 disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900/60"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-honey bg-white px-2.5 py-1 text-xs font-medium text-charcoal transition hover:bg-cream disabled:cursor-not-allowed disabled:opacity-40 dark:border-honey/45 dark:bg-black/50 dark:text-honey dark:hover:bg-honey/20"
                     >
                       {busyModels ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -795,22 +770,22 @@ export const SettingsModal: React.FC = () => {
                 )}
 
               {modelsNotice && (
-                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <div className="flex items-center gap-1.5 rounded-lg border border-mint/50 bg-mint/15 px-2.5 py-1.5 text-[11px] text-charcoal dark:border-mint/35 dark:bg-mint/12 dark:text-mint">
                   <Check className="h-3.5 w-3.5 shrink-0" />
                   <span>{modelsNotice}</span>
                 </div>
               )}
-            </div>
+            </SpotlightCard>
 
             {/* Audio Cache Directory */}
-            <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <SpotlightCard className="space-y-2 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <span className="text-xs font-medium text-charcoal dark:text-white">
                     {t("settings.audioCacheDirLabel")}
                   </span>
                   {audioCacheDirInfo?.is_custom_cache_dir && (
-                    <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                    <span className="rounded bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
                       {t("models.customBadge")}
                     </span>
                   )}
@@ -825,9 +800,9 @@ export const SettingsModal: React.FC = () => {
                         ? t("settings.audioCacheDirDisabled")
                         : t("dialog.pickAudioCacheDirTitle")
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:border-indigo-500/50 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-500/50 dark:hover:text-white"
+                    className="inline-flex items-center gap-1 rounded-lg border border-charcoal/20 bg-white px-2.5 py-1 text-xs text-charcoal transition hover:border-mint hover:text-black disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/85 dark:hover:border-mint/70 dark:hover:text-white"
                   >
-                    <FolderCog className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <FolderCog className="h-3.5 w-3.5 text-mint" />
                     {t("models.changeDir")}
                   </button>
                   {audioCacheDirInfo?.is_custom_cache_dir && (
@@ -838,7 +813,7 @@ export const SettingsModal: React.FC = () => {
                       title={t("models.resetDefaultTitle", {
                         dir: audioCacheDirInfo.default_cache_dir,
                       })}
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+                      className="inline-flex items-center gap-1 rounded-lg border border-charcoal/15 bg-white px-2 py-1 text-xs text-muted transition hover:border-charcoal/30 hover:text-black disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/65 dark:hover:border-muted/60 dark:hover:text-white"
                     >
                       <RotateCcw className="h-3 w-3" />
                       {t("models.resetDefault")}
@@ -847,36 +822,36 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
               <div
-                className="truncate rounded-lg border border-zinc-200/80 bg-white px-2.5 py-1.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                className="truncate rounded-lg border border-charcoal/15 bg-white px-2.5 py-1.5 font-mono text-[11px] text-charcoal dark:border-muted/35 dark:bg-black/50 dark:text-white/85"
                 title={audioCacheDirInfo?.cache_dir ?? ""}
               >
                 {audioCacheDirInfo?.cache_dir ?? "..."}
               </div>
-              <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+              <p className="text-[11px] leading-relaxed text-muted dark:text-white/60">
                 {t("settings.audioCacheDirHint")}
               </p>
 
               {pendingAudioDir && (
-                <div className="space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 dark:border-indigo-500/30 dark:bg-indigo-950/30">
+                <div className="space-y-2.5 rounded-lg border border-mint/50 bg-mint/10 p-2.5 dark:border-mint/35 dark:bg-mint/10">
                   <div className="space-y-1">
-                    <div className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                    <div className="text-[11px] font-medium text-charcoal dark:text-mint">
                       {t("settings.pendingPathLabel")}
                     </div>
                     <div
-                      className="truncate rounded-md border border-indigo-200/80 bg-white px-2 py-1 font-mono text-[11px] text-zinc-800 dark:border-indigo-500/25 dark:bg-zinc-900 dark:text-zinc-200"
+                      className="truncate rounded-md border border-charcoal/15 bg-white px-2 py-1 font-mono text-[11px] text-black dark:border-muted/35 dark:bg-black/60 dark:text-white"
                       title={pendingAudioDir.path}
                     >
                       {pendingAudioDir.path}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300">
+                    <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-charcoal dark:text-white/85">
                       <input
                         type="checkbox"
                         checked={migrateAudio}
                         disabled={busyAudio}
                         onChange={(e) => setMigrateAudio(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700"
+                        className="h-3.5 w-3.5 rounded border-charcoal/25 accent-mint disabled:cursor-not-allowed disabled:opacity-50 dark:border-muted/50"
                       />
                       <span>{t("settings.migrateExistingAudio")}</span>
                     </label>
@@ -885,7 +860,7 @@ export const SettingsModal: React.FC = () => {
                         type="button"
                         disabled={busyAudio}
                         onClick={() => setPendingAudioDir(null)}
-                        className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        className="rounded-lg border border-charcoal/20 bg-white px-2.5 py-1 text-xs font-medium text-charcoal transition hover:bg-charcoal/6 disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/80 dark:hover:bg-charcoal"
                       >
                         {t("settings.cancel")}
                       </button>
@@ -893,7 +868,7 @@ export const SettingsModal: React.FC = () => {
                         type="button"
                         disabled={audioActionDisabled}
                         onClick={() => void handleApplyAudioCacheDir()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-mint px-2.5 py-1 text-xs font-semibold text-black shadow-2xs transition hover:bg-mint/85 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {busyAudio && (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -912,15 +887,15 @@ export const SettingsModal: React.FC = () => {
               {!pendingAudioDir &&
                 audioCacheDirInfo?.is_custom_cache_dir &&
                 audioCacheDirInfo.has_default_legacy_cache && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 dark:border-amber-500/30 dark:bg-amber-950/30">
-                    <span className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-honey bg-cream/60 px-2.5 py-2 dark:border-honey/40 dark:bg-honey/12">
+                    <span className="text-[11px] leading-relaxed text-charcoal dark:text-honey">
                       {t("settings.legacyAudioHint")}
                     </span>
                     <button
                       type="button"
                       disabled={audioActionDisabled}
                       onClick={() => void handleMigrateAudioFromDefault()}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-100/70 disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900/60"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-honey bg-white px-2.5 py-1 text-xs font-medium text-charcoal transition hover:bg-cream disabled:cursor-not-allowed disabled:opacity-40 dark:border-honey/45 dark:bg-black/50 dark:text-honey dark:hover:bg-honey/20"
                     >
                       {busyAudio ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -935,53 +910,43 @@ export const SettingsModal: React.FC = () => {
                 )}
 
               {audioNotice && (
-                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <div className="flex items-center gap-1.5 rounded-lg border border-mint/50 bg-mint/15 px-2.5 py-1.5 text-[11px] text-charcoal dark:border-mint/35 dark:bg-mint/12 dark:text-mint">
                   <Check className="h-3.5 w-3.5 shrink-0" />
                   <span>{audioNotice}</span>
                 </div>
               )}
-            </div>
+            </SpotlightCard>
           </section>
 
           {/* Section 3: ASR Performance */}
           <section className="space-y-3">
-            <div className="flex items-center gap-2 border-b border-zinc-200 pb-2 dark:border-zinc-800/80">
-              <Gauge className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-              <h3 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
+            <div className="flex items-center gap-2 border-b border-charcoal/12 pb-2 dark:border-muted/30">
+              <Gauge className="h-3.5 w-3.5 text-mint" />
+              <h3 className="text-xs font-semibold tracking-wide text-charcoal dark:text-white">
                 {t("settings.sectionPerformance")}
               </h3>
             </div>
 
-            <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
-              <label className="block text-xs font-medium text-zinc-800 dark:text-zinc-200">
+            <SpotlightCard className="space-y-2.5 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">
+              <label className="block text-xs font-medium text-charcoal dark:text-white">
                 {t("settings.gpuLimitLabel")}
               </label>
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                {gpuPresets.map((preset) => {
-                  const active = gpuLoadLimitPercent === preset.value;
-                  return (
-                    <button
-                      key={preset.value}
-                      type="button"
-                      onClick={() => void handleGpuLimitChange(preset.value)}
-                      className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
-                        active
-                          ? "border-indigo-500 bg-indigo-600 text-white shadow-sm shadow-indigo-600/20"
-                          : "border-zinc-200 bg-white text-zinc-700 hover:border-indigo-500/40 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-indigo-500/40 dark:hover:text-white"
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+              <SlidingTabs
+                layoutId="settings-gpu-limit-tabs"
+                gridColsClass="grid-cols-2 sm:grid-cols-4"
+                value={gpuLoadLimitPercent}
+                onChange={(val) => void handleGpuLimitChange(val)}
+                options={gpuPresets.map((preset) => ({
+                  value: preset.value,
+                  label: preset.label,
+                }))}
+              />
+              <p className="text-[11px] leading-relaxed text-muted dark:text-white/60">
                 {t("settings.gpuLimitHint")}
               </p>
-            </div>
+            </SpotlightCard>
           </section>
         </div>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

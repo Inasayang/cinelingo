@@ -18,6 +18,14 @@ import { api, pickLocalModelPath, pickModelsDirectory } from "../../services/tau
 import { useAppStore } from "../../stores/appStore";
 import type { ModelCategory, ModelStatusDto } from "../../types";
 import { formatBytes } from "../../utils/time";
+import { AnimatedModal, SlidingTabs } from "../ui/AnimatedPrimitives";
+import {
+  AnimatedProgressBar,
+  BorderBeam,
+  NumberTicker,
+  ShimmerButton,
+  SpotlightCard,
+} from "../ui/MagicEffects";
 
 type CategoryFilter = "all" | ModelCategory;
 
@@ -79,7 +87,8 @@ export const ModelManagerModal: React.FC = () => {
     return sections.filter((sec) => sec.key === activeCategory);
   }, [overview?.models, activeCategory, t]);
 
-  if (!show || !overview) return null;
+  const isOpen = show && !!overview;
+  const modelsList = overview?.models ?? [];
 
   const refreshModels = async () => {
     const next = await api.listModels();
@@ -91,6 +100,7 @@ export const ModelManagerModal: React.FC = () => {
   );
 
   const handleChangeModelsDir = async () => {
+    if (!overview) return;
     setErrorMsg(null);
     const chosen = await pickModelsDirectory(
       overview.models_dir,
@@ -154,8 +164,8 @@ export const ModelManagerModal: React.FC = () => {
   };
 
   const countByCategory = (key: CategoryFilter) => {
-    if (key === "all") return overview.models.length;
-    return overview.models.filter((m) => m.category === key).length;
+    if (key === "all") return modelsList.length;
+    return modelsList.filter((m) => m.category === key).length;
   };
 
   const renderModelCard = (m: ModelStatusDto) => {
@@ -167,31 +177,31 @@ export const ModelManagerModal: React.FC = () => {
       (m.engine === "sensevoice-small" ||
         m.engine === "parakeet-tdt" ||
         m.engine === "qwen3-asr");
-    const disabledWhisper = m.engine === "whisper-rs" && !overview.whisper_compiled;
+    const disabledWhisper = m.engine === "whisper-rs" && !(overview?.whisper_compiled ?? false);
 
     const engineBadge = m.is_vad
       ? {
           label: "Silero VAD",
-          cls: "bg-sky-500/10 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
+          cls: "bg-cream/80 text-charcoal dark:bg-honey/15 dark:text-honey",
         }
       : m.engine === "sensevoice-small"
         ? {
             label: "SenseVoice ONNX",
-            cls: "bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+            cls: "bg-mint/20 text-charcoal dark:bg-mint/15 dark:text-mint",
           }
         : m.engine === "parakeet-tdt"
           ? {
               label: "Parakeet TDT",
-              cls: "bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300",
+              cls: "bg-mint/15 text-charcoal dark:bg-mint/15 dark:text-mint",
             }
           : m.engine === "qwen3-asr"
             ? {
                 label: "Qwen3-ASR",
-                cls: "bg-fuchsia-500/10 text-fuchsia-700 dark:bg-fuchsia-500/15 dark:text-fuchsia-300",
+                cls: "bg-coral/20 text-charcoal dark:bg-coral/15 dark:text-coral",
               }
             : {
                 label: "whisper-rs",
-                cls: "bg-indigo-500/10 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300",
+                cls: "bg-charcoal/10 text-charcoal dark:bg-white/10 dark:text-white/85",
               };
 
     const hasNativeGpu =
@@ -200,56 +210,59 @@ export const ModelManagerModal: React.FC = () => {
       m.gpu_support === "Vulkan GPU";
 
     return (
-      <div
+      <SpotlightCard
         key={m.id}
-        className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950/70 dark:hover:border-zinc-700"
+        className="rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-4 transition hover:border-mint dark:border-muted/30 dark:bg-black/50 dark:hover:border-mint/60"
       >
+        {isDownloading && (
+          <BorderBeam durationSec={3.4} color="#5ADF9F" borderWidth={1.5} />
+        )}
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <h3 className="text-sm font-semibold text-black dark:text-white">
                 {m.name}
               </h3>
               <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${engineBadge.cls}`}>
                 {engineBadge.label}
               </span>
-              <span className="rounded-md border border-zinc-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-700 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-300">
+              <span className="rounded-md border border-charcoal/15 bg-white px-1.5 py-0.5 font-mono text-[10px] text-charcoal dark:border-muted/35 dark:bg-charcoal/70 dark:text-white/85">
                 {m.precision}
               </span>
               <span
                 className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
                   hasNativeGpu
-                    ? "bg-amber-500/15 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
-                    : "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                    ? "bg-cream/80 text-charcoal dark:bg-honey/15 dark:text-honey"
+                    : "bg-charcoal/10 text-muted dark:bg-charcoal dark:text-white/65"
                 }`}
               >
                 {hasNativeGpu && <Zap className="h-2.5 w-2.5" />}
                 {meta.gpu_support}
               </span>
               {m.downloaded && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <span className="inline-flex items-center gap-1 rounded-md bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
                   <CheckCircle2 className="h-3 w-3" />
                   {t("models.readyBadge", { size: formatBytes(m.disk_bytes) })}
                 </span>
               )}
             </div>
 
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+            <p className="mt-1.5 text-xs leading-relaxed text-muted dark:text-white/70">
               {meta.description}
             </p>
 
             {/* Suitable languages highlight row */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-200">
-                <Languages className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-mint/40 bg-mint/15 px-2 py-0.5 text-[11px] font-medium text-charcoal dark:border-mint/30 dark:bg-mint/12 dark:text-mint">
+                <Languages className="h-3 w-3 text-charcoal dark:text-mint" />
                 {t("models.suitableLanguages", { languages: meta.supported_languages })}
               </span>
-              <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
+              <span className="text-[11px] text-muted dark:text-white/65">
                 {meta.recommended_for}
               </span>
             </div>
 
-            <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] text-zinc-500">
+            <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] text-muted dark:text-white/55">
               <span>{t("models.sizeLabel", { size: m.size_label })}</span>
               <span className="inline-flex items-center gap-1">
                 <Cpu className="h-3 w-3" />
@@ -263,21 +276,21 @@ export const ModelManagerModal: React.FC = () => {
             {isDownloading ? (
               <button
                 onClick={() => void api.cancelModelDownload(m.id)}
-                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 dark:bg-red-600/80 dark:hover:bg-red-500"
+                className="rounded-lg bg-crimson px-3 py-1.5 text-xs font-medium text-white transition hover:bg-crimson/85"
               >
                 {t("models.cancel")}
               </button>
             ) : (
               <>
                 {!m.downloaded && (
-                  <button
+                  <ShimmerButton
                     disabled={disabledWhisper}
                     onClick={() => void handleDownload(m.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
+                    className="rounded-lg px-3 py-1.5 text-xs"
                   >
                     <Download className="h-3.5 w-3.5" />
                     {t("models.download")}
-                  </button>
+                  </ShimmerButton>
                 )}
                 <button
                   onClick={() => void handleImportLocal(m.id, isDirModel)}
@@ -286,7 +299,7 @@ export const ModelManagerModal: React.FC = () => {
                       ? t("models.importDirTitle")
                       : t("models.importFileTitle")
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white"
+                  className="inline-flex items-center gap-1 rounded-lg border border-charcoal/20 bg-white px-2.5 py-1.5 text-xs text-charcoal transition hover:border-charcoal/40 hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/85 dark:hover:border-muted/70 dark:hover:text-white"
                 >
                   <FolderInput className="h-3.5 w-3.5" />
                   {t("models.importLocal")}
@@ -295,7 +308,7 @@ export const ModelManagerModal: React.FC = () => {
                   <button
                     onClick={() => void handleDelete(m.id)}
                     title={t("models.deleteModelTitle")}
-                    className="rounded-lg border border-zinc-200 p-1.5 text-zinc-500 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                    className="rounded-lg border border-charcoal/15 p-1.5 text-muted transition hover:border-crimson/50 hover:bg-softred/15 hover:text-crimson dark:border-muted/35 dark:text-white/60 dark:hover:border-crimson/50 dark:hover:bg-crimson/15 dark:hover:text-softred"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -308,7 +321,7 @@ export const ModelManagerModal: React.FC = () => {
         {/* Download progress bar */}
         {isDownloading && dl && (
           <div className="mt-3">
-            <div className="mb-1 flex items-center justify-between text-[11px] text-indigo-600 dark:text-indigo-300">
+            <div className="mb-1 flex items-center justify-between text-[11px] text-charcoal dark:text-mint">
               <span className="flex items-center gap-1.5">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 {t("models.downloading", {
@@ -318,37 +331,39 @@ export const ModelManagerModal: React.FC = () => {
                 })}
               </span>
               <span className="font-mono">
-                {formatBytes(dl.speed_bps)}/s · {Math.round(dl.progress * 100)}%
+                {formatBytes(dl.speed_bps)}/s ·{" "}
+                <NumberTicker value={Math.round(dl.progress * 100)} suffix="%" />
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-              <div
-                className="h-full rounded-full bg-indigo-500 transition-all"
-                style={{ width: `${Math.round(dl.progress * 100)}%` }}
-              />
-            </div>
+            <AnimatedProgressBar progress={dl.progress} tone="mint" />
           </div>
         )}
 
         {dl?.status === "error" && dl.error && (
-          <div className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:border-transparent dark:bg-red-950/50 dark:text-red-300">
+          <div className="mt-2 rounded border border-crimson/40 bg-softred/15 px-2.5 py-1.5 text-xs text-crimson dark:bg-crimson/15 dark:text-softred">
             {t("models.downloadFailed", { error: dl.error })}
           </div>
         )}
-      </div>
+      </SpotlightCard>
     );
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm dark:bg-black/70">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+    <AnimatedModal
+      open={isOpen}
+      onClose={() => setShow(false)}
+      maxWidthClass="max-w-3xl"
+      className="max-h-[88vh]"
+    >
+      {overview && (
+        <>
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
+        <div className="flex items-center justify-between border-b border-charcoal/12 px-5 py-4 dark:border-muted/30">
           <div>
-            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+            <h2 className="text-base font-semibold text-black dark:text-white">
               {t("models.modalTitle")}
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="mt-0.5 text-xs text-muted dark:text-white/65">
               {overview.directml_enabled ? t("models.dmlReady") : t("models.cpuBuild")}
               {overview.whisper_gpu_enabled
                 ? t("models.whisperGpuEnabled")
@@ -357,28 +372,28 @@ export const ModelManagerModal: React.FC = () => {
           </div>
           <button
             onClick={() => setShow(false)}
-            className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+            className="rounded-lg p-1.5 text-muted transition hover:bg-charcoal/8 hover:text-black active:scale-95 dark:text-white/65 dark:hover:bg-white/10 dark:hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Custom installation directory */}
-        <div className="space-y-2 border-b border-zinc-200/80 bg-zinc-50 px-5 py-3 text-xs dark:border-zinc-800/80 dark:bg-zinc-950/60">
+        <div className="space-y-2 border-b border-charcoal/12 bg-charcoal/[0.03] px-5 py-3 text-xs dark:border-muted/30 dark:bg-black/40">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-zinc-700 dark:text-zinc-300">
-              <HardDrive className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-              <span className="shrink-0 text-zinc-500 dark:text-zinc-400">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-charcoal dark:text-white/85">
+              <HardDrive className="h-3.5 w-3.5 shrink-0 text-mint" />
+              <span className="shrink-0 text-muted dark:text-white/60">
                 {t("models.installDir")}
               </span>
               <span
-                className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-800 dark:text-zinc-200"
+                className="min-w-0 flex-1 truncate font-mono text-[11px] text-black dark:text-white"
                 title={overview.models_dir}
               >
                 {overview.models_dir}
               </span>
               {overview.is_custom_models_dir && (
-                <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                <span className="shrink-0 rounded bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
                   {t("models.customBadge")}
                 </span>
               )}
@@ -393,9 +408,9 @@ export const ModelManagerModal: React.FC = () => {
                     ? t("models.changeDirDisabled")
                     : t("models.changeDirTitle")
                 }
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 transition hover:border-indigo-500/50 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-500/50 dark:hover:text-white"
+                className="inline-flex items-center gap-1 rounded-lg border border-charcoal/20 bg-white px-2.5 py-1 text-charcoal transition hover:border-mint hover:text-black active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/85 dark:hover:border-mint/70 dark:hover:text-white"
               >
-                <FolderCog className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <FolderCog className="h-3.5 w-3.5 text-mint" />
                 {t("models.changeDir")}
               </button>
               {overview.is_custom_models_dir && (
@@ -403,7 +418,7 @@ export const ModelManagerModal: React.FC = () => {
                   disabled={hasActiveDownloads}
                   onClick={() => void handleResetModelsDir()}
                   title={t("models.resetDefaultTitle", { dir: overview.default_models_dir })}
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+                  className="inline-flex items-center gap-1 rounded-lg border border-charcoal/15 bg-white px-2 py-1 text-muted transition hover:border-charcoal/30 hover:text-black active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/65 dark:hover:border-muted/60 dark:hover:text-white"
                 >
                   <RotateCcw className="h-3 w-3" />
                   {t("models.resetDefault")}
@@ -412,45 +427,30 @@ export const ModelManagerModal: React.FC = () => {
             </div>
           </div>
 
-          <div className="text-[11px] text-zinc-500">{t("models.dirHint")}</div>
+          <div className="text-[11px] text-muted dark:text-white/55">{t("models.dirHint")}</div>
         </div>
 
-        {/* Category Filter Tabs */}
-        <div className="flex items-center gap-1.5 border-b border-zinc-200/80 bg-white/95 px-5 py-2.5 dark:border-zinc-800/80 dark:bg-zinc-900/90">
-          {(
-            [
-              { key: "all", label: t("models.tabAll") },
-              ...CATEGORY_META.map((c) => ({ key: c.key, label: t(c.shortTitleKey) })),
-            ] as { key: CategoryFilter; label: string }[]
-          ).map((tab) => {
-            const active = activeCategory === tab.key;
-            return (
-              <button
-                key={tab.key}
-                onClick={() => setActiveCategory(tab.key)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? "bg-indigo-600 text-white shadow-sm shadow-indigo-600/20"
-                    : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                    active
-                      ? "bg-white/20 text-white"
-                      : "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                  }`}
-                >
-                  {countByCategory(tab.key)}
-                </span>
-              </button>
-            );
-          })}
+        {/* Category Filter Tabs (Spring SlidingTabs) */}
+        <div className="border-b border-charcoal/12 bg-white/80 px-5 py-2.5 dark:border-muted/30 dark:bg-black/30">
+          <SlidingTabs
+            layoutId="model-manager-category-tabs"
+            value={activeCategory}
+            onChange={setActiveCategory}
+            options={(
+              [
+                { key: "all", label: t("models.tabAll") },
+                ...CATEGORY_META.map((c) => ({ key: c.key, label: t(c.shortTitleKey) })),
+              ] as { key: CategoryFilter; label: string }[]
+            ).map((tab) => ({
+              value: tab.key,
+              label: tab.label,
+              badge: countByCategory(tab.key),
+            }))}
+          />
         </div>
 
         {errorMsg && (
-          <div className="mx-5 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-950/50 dark:text-red-300">
+          <div className="mx-5 mt-3 rounded-lg border border-crimson/40 bg-softred/15 px-3 py-2 text-xs text-crimson dark:bg-crimson/15 dark:text-softred">
             {errorMsg}
           </div>
         )}
@@ -459,17 +459,18 @@ export const ModelManagerModal: React.FC = () => {
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {groupedSections.map((section) => (
             <div key={section.key} className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-zinc-200 pb-1.5 dark:border-zinc-800/70">
-                <h3 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-charcoal/12 pb-1.5 dark:border-muted/30">
+                <h3 className="text-xs font-semibold tracking-wide text-charcoal dark:text-white">
                   {section.title}
                 </h3>
-                <span className="text-[11px] text-zinc-500">{section.subtitle}</span>
+                <span className="text-[11px] text-muted dark:text-white/55">{section.subtitle}</span>
               </div>
               <div className="space-y-2.5">{section.items.map(renderModelCard)}</div>
             </div>
           ))}
         </div>
-      </div>
-    </div>
+        </>
+      )}
+    </AnimatedModal>
   );
 };

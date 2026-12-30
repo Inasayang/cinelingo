@@ -1,9 +1,29 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --color-mint: #5ADF9F;
+  --color-coral: #F89284;
+  --color-honey: #FFD893;
+  --color-cream: #FFE6A4;
+  --color-crimson: #FD4D51;
+  --color-softred: #FF8C8C;
+  --color-muted: #6B6B6B;
+  --color-charcoal: #383838;
+}
+
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
 @layer base {
   :root {
     --default-font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif;
+    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-in-out-cubic: cubic-bezier(0.65, 0, 0.35, 1);
   }
 
   html {
@@ -39,19 +59,176 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(113, 113, 122, 0.3);
+    background: rgba(107, 107, 107, 0.32);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(113, 113, 122, 0.5);
+    background: rgba(107, 107, 107, 0.55);
   }
 
   html.dark ::-webkit-scrollbar-thumb {
-    background: rgba(161, 161, 170, 0.32);
+    background: rgba(107, 107, 107, 0.42);
   }
 
   html.dark ::-webkit-scrollbar-thumb:hover {
-    background: rgba(161, 161, 170, 0.55);
+    background: rgba(255, 255, 255, 0.45);
+  }
+}
+
+/* ============================================================================
+ * Liquid Glass Material (strictly Black/White + #383838/#6B6B6B/#5ADF9F)
+ * ============================================================================ */
+.liquid-glass-header {
+  background-color: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 1px 0 rgba(56, 56, 56, 0.08);
+}
+
+html.dark .liquid-glass-header {
+  background-color: rgba(0, 0, 0, 0.82);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1px 0 rgba(56, 56, 56, 0.6);
+}
+
+.liquid-glass-panel {
+  background-color: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(56, 56, 56, 0.05),
+    0 12px 32px -12px rgba(0, 0, 0, 0.12);
+}
+
+html.dark .liquid-glass-panel {
+  background-color: rgba(56, 56, 56, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.03),
+    0 16px 40px -12px rgba(0, 0, 0, 0.72);
+}
+
+.liquid-glass-modal {
+  background-color: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 0 0 1px rgba(56, 56, 56, 0.1),
+    0 24px 64px -16px rgba(0, 0, 0, 0.22);
+}
+
+html.dark .liquid-glass-modal {
+  background-color: rgba(22, 22, 22, 0.94);
+  background-color: color-mix(in srgb, #383838 58%, #000000 42%);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 1px rgba(107, 107, 107, 0.35),
+    0 28px 72px -12px rgba(0, 0, 0, 0.85);
+}
+
+.liquid-glass-subtitle {
+  background-color: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 12px 32px -6px rgba(0, 0, 0, 0.6);
+}
+
+.liquid-glass-pill {
+  background-color: #5ADF9F;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 10px 24px -6px rgba(90, 223, 159, 0.4);
+}
+
+/* ============================================================================
+ * Magic UI & React Bits Keyframes
+ * ============================================================================ */
+@keyframes shimmer-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-18deg);
+  }
+}
+
+@keyframes border-beam-spin {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
+@keyframes aurora-drift-a {
+  0%,
+  100% {
+    transform: translate3d(-8%, -6%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(8%, 6%, 0) scale(1.08);
+  }
+}
+
+@keyframes aurora-drift-b {
+  0%,
+  100% {
+    transform: translate3d(8%, 8%, 0) scale(1.04);
+  }
+  50% {
+    transform: translate3d(-6%, -8%, 0) scale(0.96);
+  }
+}
+
+.animate-shimmer-sweep {
+  animation: shimmer-sweep 2.8s var(--ease-in-out-cubic) infinite;
+}
+
+.animate-progress-sheen {
+  animation: shimmer-sweep 1.8s linear infinite;
+}
+
+.animate-aurora-a {
+  animation: aurora-drift-a 16s ease-in-out infinite;
+}
+
+.animate-aurora-b {
+  animation: aurora-drift-b 20s ease-in-out infinite;
+}
+
+.magic-border-beam {
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 0deg,
+    transparent 290deg,
+    var(--beam-color, #5ADF9F) 335deg,
+    transparent 360deg
+  );
+  animation: border-beam-spin var(--beam-duration, 5s) linear infinite;
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-shimmer-sweep,
+  .animate-progress-sheen,
+  .animate-aurora-a,
+  .animate-aurora-b,
+  .magic-border-beam {
+    animation: none !important;
   }
 }
