@@ -89,7 +89,7 @@ jobs:
       - name: Build and release Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           CL: /utf-8
           CFLAGS: /utf-8
           CXXFLAGS: /utf-8
@@ -104,7 +104,7 @@ jobs:
 
       - name: Upload installers as workflow artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: CineLingo-Windows-CUDA
           if-no-files-found: ignore
