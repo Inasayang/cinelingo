@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
 
     steps:
@@ -31,12 +31,39 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      - name: Install NVIDIA CUDA Toolkit
-        uses: Jimver/cuda-toolkit@v0.2.26
-        with:
-          cuda: 12.6.3
-          method: network
-          use-github-cache: false
+      - name: Install NVIDIA CUDA Toolkit 12.6.3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path $env:TEMP "cuda_12.6.3_windows_network.exe"
+          $url = "https://developer.download.nvidia.com/compute/cuda/12.6.3/network_installers/cuda_12.6.3_windows_network.exe"
+          Write-Host "Downloading NVIDIA CUDA 12.6.3 network installer..."
+          curl.exe -fsSL -o $installer $url
+          Write-Host "Installing CUDA 12.6.3 components silently..."
+          $args = @(
+            "-s",
+            "nvcc_12.6",
+            "cudart_12.6",
+            "cublas_12.6",
+            "cublas_dev_12.6",
+            "curand_12.6",
+            "curand_dev_12.6",
+            "visual_studio_integration_12.6"
+          )
+          $proc = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "CUDA installer exited with code $($proc.ExitCode)"
+          }
+          Remove-Item -Force $installer -ErrorAction SilentlyContinue
+
+          $cudaPath = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6"
+          if (-not (Test-Path "$cudaPath\bin\nvcc.exe")) {
+            throw "nvcc.exe not found at $cudaPath\bin\nvcc.exe"
+          }
+          "CUDA_PATH=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CUDA_PATH_V12_6=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$cudaPath\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$cudaPath\libnvvp" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Verify build toolchain
         shell: pwsh
