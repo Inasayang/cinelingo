@@ -176,7 +176,8 @@ export const ModelManagerModal: React.FC = () => {
       !m.is_vad &&
       (m.engine === "sensevoice-small" ||
         m.engine === "parakeet-tdt" ||
-        m.engine === "qwen3-asr");
+        m.engine === "qwen3-asr" ||
+        m.engine === "tiny-asr");
     const disabledWhisper = m.engine === "whisper-rs" && !(overview?.whisper_compiled ?? false);
 
     const engineBadge = m.is_vad
@@ -199,10 +200,15 @@ export const ModelManagerModal: React.FC = () => {
                 label: "Qwen3-ASR",
                 cls: "bg-coral/20 text-charcoal dark:bg-coral/15 dark:text-coral",
               }
-            : {
-                label: "whisper-rs",
-                cls: "bg-charcoal/10 text-charcoal dark:bg-white/10 dark:text-white/85",
-              };
+            : m.engine === "tiny-asr"
+              ? {
+                  label: "TinyASR Rust",
+                  cls: "bg-mint/25 text-charcoal dark:bg-mint/15 dark:text-mint",
+                }
+              : {
+                  label: "whisper-rs",
+                  cls: "bg-charcoal/10 text-charcoal dark:bg-white/10 dark:text-white/85",
+                };
 
     const hasNativeGpu =
       m.gpu_support.includes("DirectML") ||

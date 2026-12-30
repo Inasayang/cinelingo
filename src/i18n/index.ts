@@ -66,6 +66,27 @@ type LocalizedModelOverride = Omit<LocalizableModelMeta, "gpu_support">;
 
 const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, LocalizedModelOverride>> = {
   en: {
+    "tinyasr-en-int4": {
+      supported_languages: "English / Spanish / Italian / Portuguese",
+      short_lang_hint: "EN/ES/IT/PT · Ultra-light",
+      description:
+        "Telegram's ultra-lightweight pure-Rust INT4 Zipformer model (~33 MB), running blazingly fast on CPU SIMD with punctuation, casing, and word-level timestamps.",
+      recommended_for: "CPU-only laptops / Ultra-fast English listening",
+    },
+    "tinyasr-zh-int4": {
+      supported_languages: "Chinese (Mandarin)",
+      short_lang_hint: "ZH · Ultra-light",
+      description:
+        "Telegram's ultra-lightweight pure-Rust INT4 Mandarin model (~37 MB) with tiny RAM footprint, punctuation, and character-level timestamps on CPU.",
+      recommended_for: "CPU-only laptops / Ultra-fast offline Chinese ASR",
+    },
+    "tinyasr-ja-int4": {
+      supported_languages: "Japanese (日本語)",
+      short_lang_hint: "JA · Ultra-light",
+      description:
+        "Telegram's ultra-lightweight pure-Rust INT4 Japanese model (~39 MB), running fast on CPU SIMD with punctuation and word-level timestamps.",
+      recommended_for: "CPU-only laptops / Lightweight Japanese dictation",
+    },
     "sensevoice-small-int8": {
       supported_languages: "Chinese / English / Japanese / Korean / Cantonese",
       short_lang_hint: "ZH/EN/JA/KO/YUE",
@@ -133,6 +154,27 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
     },
   },
   ja: {
+    "tinyasr-en-int4": {
+      supported_languages: "英語 / スペイン語 / イタリア語 / ポルトガル語",
+      short_lang_hint: "英/西/伊/葡 · 超軽量",
+      description:
+        "Telegram 公開の超軽量・純 Rust INT4 Zipformer 音声モデル（約 33 MB）。CPU SIMD で高速動作し、句読点・大文字小文字・単語タイムスタンプに対応。",
+      recommended_for: "GPU なしノートPC / 超高速な英語精聴",
+    },
+    "tinyasr-zh-int4": {
+      supported_languages: "中国語（普通話）",
+      short_lang_hint: "中国語 · 超軽量",
+      description:
+        "Telegram 公開の超軽量・純 Rust INT4 中国語モデル（約 37 MB）。省メモリな CPU 推論で句読点・文字級タイムスタンプ付き。",
+      recommended_for: "GPU なし環境 / 中国語の高速オフライン文字起こし",
+    },
+    "tinyasr-ja-int4": {
+      supported_languages: "日本語",
+      short_lang_hint: "日本語 · 超軽量",
+      description:
+        "Telegram 公開の超軽量・純 Rust INT4 日本語モデル（約 39 MB）。CPU SIMD で高速に動作し、句読点・単語タイムスタンプに対応。",
+      recommended_for: "GPU なし環境 / 軽量な日本語ディクテーション",
+    },
     "sensevoice-small-int8": {
       supported_languages: "中国語 / 英語 / 日本語 / 韓国語 / 広東語",
       short_lang_hint: "中/英/日/韓/広東",
@@ -208,6 +250,9 @@ function localizeGpuSupport(gpuSupport: string, locale: UiLocale): string {
   }
   if (gpuSupport === "CPU 极轻") {
     return locale === "en" ? "Ultra-light CPU" : "超軽量 CPU";
+  }
+  if (gpuSupport === "CPU (SIMD 极速)") {
+    return locale === "en" ? "CPU (SIMD Fast)" : "CPU (SIMD 高速)";
   }
   return gpuSupport;
 }

@@ -16,6 +16,9 @@ import { ja } from "./locales/ja";
 import { zh, type TranslationKey } from "./locales/zh";
 
 const ALL_BUILTIN_MODEL_IDS = [
+  "tinyasr-en-int4",
+  "tinyasr-zh-int4",
+  "tinyasr-ja-int4",
   "sensevoice-small-int8",
   "whisper-small-q8_0",
   "parakeet-tdt-0.6b-v3-int8",
@@ -210,7 +213,7 @@ describe("localizeBackendStatus", () => {
 });
 
 describe("getLocalizedModelMeta", () => {
-  test("provides localized metadata for all 9 built-in models in en and ja", () => {
+  test("provides localized metadata for all 12 built-in models in en and ja", () => {
     for (const id of ALL_BUILTIN_MODEL_IDS) {
       const zhStub = {
         id,
@@ -221,9 +224,11 @@ describe("getLocalizedModelMeta", () => {
         gpu_support:
           id === "silero-vad"
             ? "CPU 极轻"
-            : id.startsWith("whisper-")
-              ? "CPU (可选 CUDA/Vulkan)"
-              : "DirectML GPU",
+            : id.startsWith("tinyasr-")
+              ? "CPU (SIMD 极速)"
+              : id.startsWith("whisper-")
+                ? "CPU (可选 CUDA/Vulkan)"
+                : "DirectML GPU",
       };
 
       expect(getLocalizedModelMeta(zhStub, "zh")).toEqual({
@@ -249,6 +254,9 @@ describe("getLocalizedModelMeta", () => {
       if (id === "silero-vad") {
         expect(enMeta.gpu_support).toBe("Ultra-light CPU");
         expect(jaMeta.gpu_support).toBe("超軽量 CPU");
+      } else if (id.startsWith("tinyasr-")) {
+        expect(enMeta.gpu_support).toBe("CPU (SIMD Fast)");
+        expect(jaMeta.gpu_support).toBe("CPU (SIMD 高速)");
       } else if (id.startsWith("whisper-")) {
         expect(enMeta.gpu_support).toBe("CPU (Optional CUDA/Vulkan)");
         expect(jaMeta.gpu_support).toBe("CPU (CUDA/Vulkan対応可)");

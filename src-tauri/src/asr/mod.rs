@@ -1,6 +1,7 @@
 pub mod parakeet_engine;
 pub mod qwen3_engine;
 pub mod sensevoice;
+pub mod tinyasr_engine;
 pub mod vad;
 pub mod whisper_engine;
 
@@ -42,6 +43,7 @@ pub enum AsrEngineKind {
     SensevoiceSmall,
     ParakeetTdt,
     Qwen3Asr,
+    TinyAsr,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -781,6 +783,10 @@ fn run_pipeline(
             AsrEngineKind::Qwen3Asr => Box::new(qwen3_engine::Qwen3AsrEngine::load(
                 &model_path,
                 registry.sherpa_runtime_dir(),
+            )?),
+            AsrEngineKind::TinyAsr => Box::new(tinyasr_engine::TinyAsrEngine::load(
+                &model_path,
+                silero_path.as_deref(),
             )?),
             AsrEngineKind::WhisperRs => {
                 Box::new(whisper_engine::WhisperEngine::load(&model_path, req.use_gpu)?)

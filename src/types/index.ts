@@ -2,7 +2,8 @@ export type AsrEngineKind =
   | "whisper-rs"
   | "sensevoice-small"
   | "parakeet-tdt"
-  | "qwen3-asr";
+  | "qwen3-asr"
+  | "tiny-asr";
 export type ModelCategory = "small" | "medium" | "large" | "vad";
 
 export interface WordTimestamp {
