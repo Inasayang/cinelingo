@@ -14,6 +14,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -22,7 +23,7 @@ import { api } from "../../services/tauri";
 import { useAppStore } from "../../stores/appStore";
 import { PLAYBACK_RATES, type SubtitleOverlayMode } from "../../types";
 import { EASE_OUT_EXPO_TUPLE, TRANSITION_FAST } from "../../utils/motion";
-import { formatTime } from "../../utils/time";
+import { extractFileExtension, formatTime } from "../../utils/time";
 import { reflowSubtitleLines } from "../../utils/transcript";
 import { AnimatedSelect } from "../ui/AnimatedPrimitives";
 import {
@@ -75,9 +76,24 @@ const PLAYBACK_RATE_OPTIONS = PLAYBACK_RATES.map((rate) => ({
  */
 const VideoProgressBar: React.FC = React.memo(() => {
   const currentTime = useAppStore((s) => s.currentTime);
-  const duration = useAppStore((s) => s.duration);
+  const rawDuration = useAppStore((s) => s.duration);
+  const decodedDuration = useAppStore((s) => s.decodedAudio?.duration_sec ?? 0);
+  const lastSegmentEnd = useAppStore((s) =>
+    s.segments.length > 0 ? s.segments[s.segments.length - 1].end : 0
+  );
   const abLoop = useAppStore((s) => s.abLoop);
   const requestSeek = useAppStore((s) => s.requestSeek);
+
+  // Fall back to decoded audio duration or last transcript end when containers like MKV
+  // report Infinity / NaN / 0 for HTMLVideoElement.duration.
+  const duration =
+    Number.isFinite(rawDuration) && rawDuration > 0
+      ? rawDuration
+      : decodedDuration > 0
+        ? decodedDuration
+        : lastSegmentEnd > 0
+          ? lastSegmentEnd
+          : 0;
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const abLeftPct =
@@ -176,6 +192,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
   const setShadowingPauseSec = useAppStore((s) => s.setShadowingPauseSec);
   const setAbLoop = useAppStore((s) => s.setAbLoop);
   const setSubtitleOverlayMode = useAppStore((s) => s.setSubtitleOverlayMode);
+  const setRecentVideos = useAppStore((s) => s.setRecentVideos);
+
+  const handleDeleteRecent = async (e: React.MouseEvent, fileHash: string) => {
+    e.stopPropagation();
+    try {
+      await api.deleteRecentVideo(fileHash);
+      setRecentVideos(
+        useAppStore
+          .getState()
+          .recentVideos.filter((item) => item.file_hash !== fileHash)
+      );
+    } catch (err) {
+      console.error("Failed to delete recent video:", err);
+    }
+  };
 
   const [hasVideoError, setHasVideoError] = useState(false);
   const [inShadowingPause, setInShadowingPause] = useState(false);
@@ -452,6 +483,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
     if (!v) return;
     const now = v.currentTime;
     setCurrentTime(now);
+    if (useAppStore.getState().duration <= 0) {
+      const dur = resolveVideoDuration(v);
+      if (dur > 0) {
+        setDuration(dur);
+      }
+    }
 
     // Debounced persist playback position every ~4s
     if (media && Math.abs(now - lastSavedPosRef.current) >= 4) {
@@ -491,12 +528,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
     }
   };
 
+  const resolveVideoDuration = (v: HTMLVideoElement): number => {
+    if (Number.isFinite(v.duration) && v.duration > 0) {
+      return v.duration;
+    }
+    if (v.seekable && v.seekable.length > 0) {
+      const seekEnd = v.seekable.end(v.seekable.length - 1);
+      if (Number.isFinite(seekEnd) && seekEnd > 0) {
+        return seekEnd;
+      }
+    }
+    return 0;
+  };
+
+  const handleDurationChange = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    const dur = resolveVideoDuration(v);
+    if (dur > 0) {
+      setDuration(dur);
+    }
+  };
+
   const handleLoadedMetadata = () => {
     const v = videoRef.current;
     if (!v) return;
-    setDuration(v.duration || 0);
+    const dur = resolveVideoDuration(v);
+    setDuration(dur);
     v.playbackRate = playbackRate;
-    if (media && media.last_position_sec > 1 && media.last_position_sec < v.duration - 2) {
+    if (
+      media &&
+      media.last_position_sec > 1 &&
+      (dur <= 0 || media.last_position_sec < dur - 2)
+    ) {
       v.currentTime = media.last_position_sec;
       setCurrentTime(media.last_position_sec);
     }
@@ -573,7 +637,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
               <span>{t("player.recentCount", { count: recentVideos.length })}</span>
             </div>
             <div className="space-y-1.5">
-              {recentVideos.slice(0, 5).map((item, idx) => (
+              {recentVideos.slice(0, 5).map((item, idx) => {
+                const ext = extractFileExtension(item.file_name);
+                const isMkvOrWarn = ext === "MKV" || ext === "AVI" || ext === "FLV";
+                return (
                 <motion.div
                   key={item.file_hash}
                   initial={{ opacity: 0, y: 8 }}
@@ -585,30 +652,56 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
                   }}
                 >
                   <SpotlightCard className="rounded-xl border border-charcoal/15 bg-white/90 backdrop-blur-sm transition hover:border-mint hover:shadow-xs dark:border-muted/30 dark:bg-charcoal/45 dark:hover:border-mint/70">
-                    <button
-                      onClick={() => onOpenRecent(item.file_path)}
-                      className="group flex w-full items-center justify-between px-3.5 py-2.5 text-left"
-                    >
-                      <div className="min-w-0 flex-1 pr-3">
-                        <div className="truncate text-sm font-medium text-charcoal dark:text-white">
-                          {item.file_name}
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-2 text-xs text-muted dark:text-white/55">
-                          <span>
-                            {t("player.lastProgress", { time: formatTime(item.last_position_sec) })}
-                          </span>
-                          {item.cached_models.length > 0 && (
-                            <span className="rounded bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
-                              {t("player.cachedBadge")}
+                    <div className="group flex items-center">
+                      <button
+                        onClick={() => onOpenRecent(item.file_path)}
+                        title={item.file_path}
+                        className="flex min-w-0 flex-1 items-center justify-between px-3.5 py-2.5 text-left"
+                      >
+                        <div className="min-w-0 flex-1 pr-3">
+                          <div className="flex items-center gap-1.5">
+                            <div className="min-w-0 flex-1 truncate text-sm font-medium text-charcoal dark:text-white">
+                              {item.file_name}
+                            </div>
+                            {ext && (
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  isMkvOrWarn
+                                    ? "bg-cream/90 text-charcoal ring-1 ring-honey/70 dark:bg-honey/15 dark:text-honey dark:ring-honey/40"
+                                    : "bg-charcoal/[0.07] text-muted dark:bg-charcoal dark:text-white/70"
+                                }`}
+                              >
+                                {ext}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-2 text-xs text-muted dark:text-white/55">
+                            <span>
+                              {t("player.lastProgress", { time: formatTime(item.last_position_sec) })}
                             </span>
-                          )}
+                            {item.cached_models.length > 0 && (
+                              <span className="rounded bg-mint/20 px-1.5 py-0.5 text-[10px] font-medium text-charcoal dark:bg-mint/15 dark:text-mint">
+                                {t("player.cachedBadge")}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <Play className="h-4 w-4 shrink-0 text-muted transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-mint dark:text-white/50 dark:group-hover:text-mint" />
-                    </button>
+                        <Play className="h-4 w-4 shrink-0 text-muted transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-mint dark:text-white/50 dark:group-hover:text-mint" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => void handleDeleteRecent(e, item.file_hash)}
+                        title={t("app.deleteRecentVideo")}
+                        aria-label={t("app.deleteRecentVideo")}
+                        className="mr-2.5 shrink-0 rounded-lg p-1.5 text-muted opacity-0 transition hover:bg-crimson/15 hover:text-crimson group-hover:opacity-100 focus:opacity-100 dark:text-white/50 dark:hover:bg-crimson/20 dark:hover:text-softred"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </SpotlightCard>
                 </motion.div>
-              ))}
+                );
+              })}
             </div>
           </motion.div>
         )}
@@ -638,6 +731,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
           onClick={togglePlay}
           onTimeUpdate={handleTimeUpdate}
           onLoadedMetadata={handleLoadedMetadata}
+          onDurationChange={handleDurationChange}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}

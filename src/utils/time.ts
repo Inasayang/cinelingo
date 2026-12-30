@@ -22,6 +22,14 @@ export function formatBytes(bytes: number): string {
   return `${val.toFixed(idx >= 2 ? 1 : 0)} ${units[idx]}`;
 }
 
+export function extractFileExtension(fileName: string): string | null {
+  const dotIdx = fileName.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx >= fileName.length - 1) return null;
+  const ext = fileName.slice(dotIdx + 1).trim();
+  if (!ext || ext.length > 8) return null;
+  return ext.toUpperCase();
+}
+
 const EMOTION_LABELS: Record<UiLocale, Record<string, string>> = {
   zh: {
     HAPPY: "😊 开心",

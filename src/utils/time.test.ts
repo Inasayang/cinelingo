@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   emotionEmoji,
   eventBadge,
+  extractFileExtension,
   findActiveSegmentIndex,
   findNearestSegmentIndex,
   formatBytes,
@@ -18,6 +19,13 @@ describe("time & formatting utilities", () => {
   it("formats byte sizes", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1024 * 1024 * 228)).toBe("228.0 MB");
+  });
+
+  it("extracts uppercase file extensions", () => {
+    expect(extractFileExtension("movie.The.Mosquito.mp4")).toBe("MP4");
+    expect(extractFileExtension("movie.The.Mosquito.mkv")).toBe("MKV");
+    expect(extractFileExtension("no_extension")).toBeNull();
+    expect(extractFileExtension(".hidden")).toBeNull();
   });
 
   it("finds active segment via binary search", () => {

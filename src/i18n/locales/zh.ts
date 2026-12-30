@@ -4,6 +4,7 @@ export const zh = {
   "app.openVideo": "打开视频",
   "app.recentStudy": "最近学习",
   "app.noRecentVideos": "暂无学习记录",
+  "app.deleteRecentVideo": "删除这条学习记录",
   "app.progress": "进度 {time}",
   "app.cachedSubtitles": "已缓存字幕",
   "app.modelManager": "模型管理",
@@ -326,6 +327,17 @@ export const zh = {
   "settings.gpuLimitLabel": "GPU 负载上限",
   "settings.gpuLimitHint":
     "通过分片间动态休眠控制平均 GPU 占用与发热，识别中途修改即时生效。",
+  "settings.sectionAbout": "关于与更新",
+  "settings.currentVersionLabel": "当前版本",
+  "settings.repoLabel": "GitHub 仓库",
+  "settings.openRepo": "访问仓库",
+  "settings.openReleases": "发行版页面",
+  "settings.checkUpdate": "检查最新版本",
+  "settings.checkingUpdate": "正在检查...",
+  "settings.updateUpToDate": "当前已是最新版本（v{version}）",
+  "settings.updateAvailable": "发现新版本 v{latest}（当前 v{current}），已为你打开发布页面",
+  "settings.updateDownloadBtn": "前往下载 v{version}",
+  "settings.updateCheckFailed": "检查更新失败：{error}",
 } as const;
 
 export type TranslationKey = keyof typeof zh;

@@ -582,6 +582,15 @@ impl Database {
         )?;
         Ok(())
     }
+
+    pub fn delete_recent_video(&self, file_hash: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "DELETE FROM videos WHERE file_hash = ?1",
+            params![file_hash],
+        )?;
+        Ok(affected > 0)
+    }
 }
 
 fn query_cached_models(conn: &Connection, file_hash: &str) -> Result<Vec<String>> {
@@ -905,6 +914,12 @@ mod tests {
         let opened_b = db.upsert_video_opened(hash, path).unwrap();
         assert_eq!(opened_b.last_model_id.as_deref(), Some("model-b"));
         assert_eq!(opened_b.last_language.as_deref(), Some("auto"));
+
+        // Verify delete_recent_video removes only the recent history row, keeping transcripts intact
+        assert!(db.delete_recent_video(hash).unwrap());
+        assert!(!db.delete_recent_video(hash).unwrap());
+        assert!(db.list_recent_videos(20).unwrap().is_empty());
+        assert_eq!(db.list_video_transcripts(hash).unwrap().len(), 2);
 
         drop(db);
         let _ = std::fs::remove_file(&tmp);

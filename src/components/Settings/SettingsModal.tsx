@@ -1,15 +1,20 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowRightLeft,
   Check,
+  ExternalLink,
   FolderCog,
   Gauge,
+  Github,
   HardDrive,
+  Info,
   Languages,
   Loader2,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -24,6 +29,7 @@ import {
   pickModelsDirectory,
 } from "../../services/tauri";
 import { useAppStore } from "../../stores/appStore";
+import type { AppUpdateInfo } from "../../types";
 import { formatBytes } from "../../utils/time";
 import {
   AnimatedCollapse,
@@ -43,6 +49,10 @@ function buildFontPreviewStack(fontName: string): string {
 }
 
 let cachedSystemFonts: string[] | null = null;
+let cachedAppVersion: string | null = null;
+
+const GITHUB_REPO_URL = "https://github.com/Inasayang/cinelingo";
+const GITHUB_RELEASES_URL = "https://github.com/Inasayang/cinelingo/releases";
 
 export const SettingsModal: React.FC = React.memo(() => {
   const show = useAppStore((s) => s.showSettingsModal);
@@ -107,6 +117,11 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   const [busyAudio, setBusyAudio] = useState(false);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
+  const [appVersion, setAppVersion] = useState<string | null>(() => cachedAppVersion);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
   const mountedRef = useRef(true);
   const fontListScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -159,6 +174,17 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
         }
       })
       .catch(() => {});
+
+    if (!cachedAppVersion) {
+      void getVersion()
+        .then((ver) => {
+          cachedAppVersion = ver;
+          if (mountedRef.current) {
+            setAppVersion(ver);
+          }
+        })
+        .catch(() => {});
+    }
   }, [setAudioCacheDirInfo, setModelsOverview]);
 
   const filteredFonts = useMemo(() => {
@@ -390,6 +416,39 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
       setGpuLoadLimitPercent(applied);
     } catch (err) {
       setDirError(String(err));
+    }
+  };
+
+  const handleOpenExternal = async (url: string) => {
+    setUpdateError(null);
+    try {
+      await api.openExternalUrl(url);
+    } catch (err) {
+      setUpdateError(String(err));
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const info = await api.checkAppUpdate();
+      if (!mountedRef.current) return;
+      cachedAppVersion = info.current_version;
+      setAppVersion(info.current_version);
+      setUpdateInfo(info);
+      if (info.has_update && info.release_url) {
+        await api.openExternalUrl(info.release_url).catch(() => {});
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setUpdateError(String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCheckingUpdate(false);
+      }
     }
   };
 
@@ -945,6 +1004,127 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               <p className="text-[11px] leading-relaxed text-muted dark:text-white/60">
                 {t("settings.gpuLimitHint")}
               </p>
+            </SpotlightCard>
+          </section>
+
+          {/* Section 4: About & Updates */}
+          <section className="space-y-3">
+            <div className="flex items-center gap-2 border-b border-charcoal/12 pb-2 dark:border-muted/30">
+              <Info className="h-3.5 w-3.5 text-mint" />
+              <h3 className="text-xs font-semibold tracking-wide text-charcoal dark:text-white">
+                {t("settings.sectionAbout")}
+              </h3>
+            </div>
+
+            <SpotlightCard className="space-y-3 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">
+              {/* Current version + Check for updates */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-charcoal dark:text-white">
+                    {t("settings.currentVersionLabel")}
+                  </span>
+                  <span className="rounded-md border border-charcoal/15 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-black dark:border-muted/40 dark:bg-charcoal/70 dark:text-mint">
+                    {appVersion ? `v${appVersion}` : "—"}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-mint px-3 py-1.5 text-xs font-semibold text-black shadow-xs shadow-mint/30 transition hover:bg-mint/85 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {checkingUpdate ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {checkingUpdate
+                      ? t("settings.checkingUpdate")
+                      : t("settings.checkUpdate")}
+                  </span>
+                </button>
+              </div>
+
+              {/* Update result / error banner */}
+              {updateInfo && updateInfo.has_update && updateInfo.latest_version && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mint/50 bg-mint/15 px-3 py-2 text-xs text-charcoal dark:border-mint/35 dark:bg-mint/12 dark:text-mint">
+                  <div className="flex items-center gap-1.5">
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {t("settings.updateAvailable", {
+                        latest: updateInfo.latest_version,
+                        current: updateInfo.current_version,
+                      })}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenExternal(updateInfo.release_url)}
+                    className="inline-flex items-center gap-1 rounded-md border border-charcoal/20 bg-white px-2.5 py-1 text-[11px] font-semibold text-black transition hover:border-mint hover:bg-mint/20 dark:border-mint/40 dark:bg-black/60 dark:text-mint dark:hover:bg-mint/20"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {t("settings.updateDownloadBtn", {
+                      version: updateInfo.latest_version,
+                    })}
+                  </button>
+                </div>
+              )}
+
+              {updateInfo && !updateInfo.has_update && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-charcoal/15 bg-white px-3 py-2 text-xs text-charcoal dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/85">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-mint" />
+                  <span>
+                    {t("settings.updateUpToDate", {
+                      version: updateInfo.current_version,
+                    })}
+                  </span>
+                </div>
+              )}
+
+              {updateError && (
+                <div className="rounded-lg border border-crimson/40 bg-softred/15 px-3 py-2 text-xs text-crimson dark:bg-crimson/15 dark:text-softred">
+                  {t("settings.updateCheckFailed", { error: updateError })}
+                </div>
+              )}
+
+              {/* GitHub repository link */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-charcoal/10 pt-3 dark:border-muted/25">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-charcoal dark:text-white">
+                    <Github className="h-3.5 w-3.5 text-muted dark:text-white/70" />
+                    <span>{t("settings.repoLabel")}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenExternal(GITHUB_REPO_URL)}
+                    className="mt-1 block max-w-full truncate font-mono text-[11px] text-muted underline decoration-charcoal/25 underline-offset-2 transition hover:text-black hover:decoration-mint dark:text-white/65 dark:decoration-white/25 dark:hover:text-mint"
+                    title={GITHUB_REPO_URL}
+                  >
+                    {GITHUB_REPO_URL}
+                  </button>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenExternal(GITHUB_REPO_URL)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-charcoal/15 bg-white px-2.5 py-1.5 text-xs font-medium text-charcoal transition hover:border-mint hover:bg-mint/10 dark:border-muted/35 dark:bg-charcoal/60 dark:text-white dark:hover:border-mint/70"
+                  >
+                    <ExternalLink className="h-3 w-3 text-mint" />
+                    {t("settings.openRepo")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenExternal(GITHUB_RELEASES_URL)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-charcoal/15 bg-white px-2.5 py-1.5 text-xs font-medium text-charcoal transition hover:border-charcoal/35 dark:border-muted/35 dark:bg-charcoal/60 dark:text-white/85 dark:hover:border-muted/70"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {t("settings.openReleases")}
+                  </button>
+                </div>
+              </div>
             </SpotlightCard>
           </section>
         </div>

@@ -6,6 +6,7 @@ export const en: Record<TranslationKey, string> = {
   "app.openVideo": "Open Video",
   "app.recentStudy": "Recent",
   "app.noRecentVideos": "No recent study history",
+  "app.deleteRecentVideo": "Remove from recent history",
   "app.progress": "Progress {time}",
   "app.cachedSubtitles": "Cached Subtitles",
   "app.modelManager": "Models",
@@ -347,4 +348,16 @@ export const en: Record<TranslationKey, string> = {
   "settings.gpuLimitLabel": "GPU Load Limit",
   "settings.gpuLimitHint":
     "Controls average GPU usage and heat via inter-chunk duty-cycle throttling; applies live mid-run.",
+  "settings.sectionAbout": "About & Updates",
+  "settings.currentVersionLabel": "Current Version",
+  "settings.repoLabel": "GitHub Repository",
+  "settings.openRepo": "Open Repo",
+  "settings.openReleases": "Releases",
+  "settings.checkUpdate": "Check for Updates",
+  "settings.checkingUpdate": "Checking...",
+  "settings.updateUpToDate": "You are up to date (v{version})",
+  "settings.updateAvailable":
+    "New version v{latest} available (current v{current}); opened the Releases page",
+  "settings.updateDownloadBtn": "Download v{version}",
+  "settings.updateCheckFailed": "Update check failed: {error}",
 };

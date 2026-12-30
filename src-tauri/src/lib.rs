@@ -68,6 +68,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::open_media_file,
             commands::get_recent_videos,
+            commands::delete_recent_video,
             commands::save_playback_position,
             commands::decode_media_audio,
             commands::cancel_audio_decode,
@@ -104,6 +105,8 @@ pub fn run() {
             commands::annotate_japanese_furigana,
             commands::list_mp4_subtitle_tracks,
             commands::extract_mp4_subtitle_track,
+            commands::check_app_update,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CineLingo");

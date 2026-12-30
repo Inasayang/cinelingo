@@ -6,6 +6,7 @@ export const ja: Record<TranslationKey, string> = {
   "app.openVideo": "動画を開く",
   "app.recentStudy": "最近の学習",
   "app.noRecentVideos": "学習履歴がありません",
+  "app.deleteRecentVideo": "この学習履歴を削除",
   "app.progress": "再生位置 {time}",
   "app.cachedSubtitles": "字幕キャッシュ済",
   "app.modelManager": "モデル管理",
@@ -350,4 +351,16 @@ export const ja: Record<TranslationKey, string> = {
   "settings.gpuLimitLabel": "GPU 負荷上限",
   "settings.gpuLimitHint":
     "チャンク間の動的スリープで平均 GPU 使用率と発熱を抑えます。認識中でも即時反映されます。",
+  "settings.sectionAbout": "バージョンと更新",
+  "settings.currentVersionLabel": "現在のバージョン",
+  "settings.repoLabel": "GitHub リポジトリ",
+  "settings.openRepo": "リポジトリを開く",
+  "settings.openReleases": "リリース一覧",
+  "settings.checkUpdate": "最新版を確認",
+  "settings.checkingUpdate": "確認中...",
+  "settings.updateUpToDate": "最新バージョンです（v{version}）",
+  "settings.updateAvailable":
+    "新しいバージョン v{latest} があります（現在 v{current}）。リリースページを開きました",
+  "settings.updateDownloadBtn": "v{version} をダウンロード",
+  "settings.updateCheckFailed": "アップデート確認に失敗しました：{error}",
 };

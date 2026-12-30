@@ -231,6 +231,15 @@ export interface ModelDownloadProgressEvent {
   error?: string | null;
 }
 
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  has_update: boolean;
+  release_url: string;
+  repo_url: string;
+  published_at: string | null;
+}
+
 export type ThemeMode = "dark" | "light";
 export type UiLocale = "zh" | "en" | "ja";
 

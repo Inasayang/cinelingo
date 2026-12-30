@@ -8,6 +8,7 @@ import {
   History,
   Keyboard,
   Settings,
+  Trash2,
 } from "lucide-react";
 import { ShortcutsModal } from "./components/LearningTools/ShortcutsModal";
 import { ModelManagerModal } from "./components/ModelManager/ModelManagerModal";
@@ -26,7 +27,7 @@ import {
   useAppStore,
 } from "./stores/appStore";
 import { TRANSITION_MODAL } from "./utils/motion";
-import { formatTime } from "./utils/time";
+import { extractFileExtension, formatTime } from "./utils/time";
 import type { ModelDownloadProgressEvent, TranscriptSegment } from "./types";
 
 export const App: React.FC = () => {
@@ -168,6 +169,23 @@ export const App: React.FC = () => {
       void openVideoPath(filePath);
     },
     [openVideoPath]
+  );
+
+  const handleDeleteRecentVideo = useCallback(
+    async (e: React.MouseEvent, fileHash: string) => {
+      e.stopPropagation();
+      try {
+        await api.deleteRecentVideo(fileHash);
+        setRecentVideos(
+          useAppStore
+            .getState()
+            .recentVideos.filter((item) => item.file_hash !== fileHash)
+        );
+      } catch (err) {
+        console.error("Failed to delete recent video:", err);
+      }
+    },
+    [setRecentVideos]
   );
 
   // Initial load + Tauri event subscriptions (with rAF batching for high-frequency streams)
@@ -421,21 +439,52 @@ export const App: React.FC = () => {
                 </div>
               ) : (
                 <div className="max-h-72 space-y-1 overflow-y-auto">
-                  {recentVideos.map((v) => (
-                    <button
-                      key={v.file_hash}
-                      onClick={() => void openVideoPath(v.file_path)}
-                      className="flex w-full flex-col rounded-lg px-3 py-2 text-left transition hover:bg-mint/15 dark:hover:bg-white/8"
-                    >
-                      <span className="truncate text-xs font-medium text-charcoal dark:text-white">
-                        {v.file_name}
-                      </span>
-                      <span className="mt-0.5 text-[11px] text-muted dark:text-white/55">
-                        {t("app.progress", { time: formatTime(v.last_position_sec) })}
-                        {v.cached_models.length > 0 ? ` · ${t("app.cachedSubtitles")}` : ""}
-                      </span>
-                    </button>
-                  ))}
+                  {recentVideos.map((v) => {
+                    const ext = extractFileExtension(v.file_name);
+                    const isMkvOrWarn = ext === "MKV" || ext === "AVI" || ext === "FLV";
+                    return (
+                      <div
+                        key={v.file_hash}
+                        className="group flex items-center gap-1 rounded-lg transition hover:bg-mint/15 dark:hover:bg-white/8"
+                      >
+                        <button
+                          onClick={() => void openVideoPath(v.file_path)}
+                          title={v.file_path}
+                          className="flex min-w-0 flex-1 flex-col px-3 py-2 text-left"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span className="min-w-0 flex-1 truncate text-xs font-medium text-charcoal dark:text-white">
+                              {v.file_name}
+                            </span>
+                            {ext && (
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  isMkvOrWarn
+                                    ? "bg-cream/90 text-charcoal ring-1 ring-honey/70 dark:bg-honey/15 dark:text-honey dark:ring-honey/40"
+                                    : "bg-charcoal/[0.07] text-muted dark:bg-charcoal dark:text-white/70"
+                                }`}
+                              >
+                                {ext}
+                              </span>
+                            )}
+                          </div>
+                          <span className="mt-0.5 text-[11px] text-muted dark:text-white/55">
+                            {t("app.progress", { time: formatTime(v.last_position_sec) })}
+                            {v.cached_models.length > 0 ? ` · ${t("app.cachedSubtitles")}` : ""}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleDeleteRecentVideo(e, v.file_hash)}
+                          title={t("app.deleteRecentVideo")}
+                          aria-label={t("app.deleteRecentVideo")}
+                          className="mr-2 shrink-0 rounded-md p-1.5 text-muted opacity-0 transition hover:bg-crimson/15 hover:text-crimson group-hover:opacity-100 focus:opacity-100 dark:text-white/50 dark:hover:bg-crimson/20 dark:hover:text-softred"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </AnimatedDropdown>

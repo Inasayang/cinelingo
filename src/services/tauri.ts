@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  AppUpdateInfo,
   AsrDoneEvent,
   AsrErrorEvent,
   AsrSegmentEvent,
@@ -118,6 +119,9 @@ export const api = {
     invoke<OpenedMedia>("open_media_file", { filePath }),
 
   getRecentVideos: () => invoke<RecentVideo[]>("get_recent_videos"),
+
+  deleteRecentVideo: (fileHash: string) =>
+    invoke<boolean>("delete_recent_video", { fileHash }),
 
   savePlaybackPosition: (fileHash: string, positionSec: number, durationSec?: number) =>
     invoke<void>("save_playback_position", {
@@ -253,6 +257,10 @@ export const api = {
       trackIndex: params.trackIndex,
       secondaryTrackIndex: params.secondaryTrackIndex ?? null,
     }),
+
+  checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
+
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 };
 
 export const events = {

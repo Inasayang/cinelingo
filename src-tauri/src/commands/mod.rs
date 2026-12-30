@@ -20,6 +20,29 @@ use std::{fs, path::Path, sync::Arc};
 use tauri::{AppHandle, State};
 
 const SETTING_ASR_GPU_LOAD_LIMIT: &str = "asr_gpu_load_limit_percent";
+const GITHUB_REPO_URL: &str = "https://github.com/Inasayang/cinelingo";
+const GITHUB_RELEASES_PAGE_URL: &str = "https://github.com/Inasayang/cinelingo/releases";
+const GITHUB_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/Inasayang/cinelingo/releases/latest";
+const GITHUB_RELEASES_LIST_API: &str =
+    "https://api.github.com/repos/Inasayang/cinelingo/releases?per_page=1";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_url: String,
+    pub repo_url: String,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReleaseDto {
+    tag_name: String,
+    html_url: String,
+    published_at: Option<String>,
+}
 
 pub struct AppState {
     pub media_server: MediaServerState,
@@ -168,6 +191,17 @@ pub async fn open_media_file(
 #[tauri::command]
 pub fn get_recent_videos(state: State<'_, AppState>) -> Result<Vec<RecentVideo>, String> {
     state.db.list_recent_videos(20).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_recent_video(
+    file_hash: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    state
+        .db
+        .delete_recent_video(&file_hash)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -786,4 +820,176 @@ fn format_markdown(title: &str, segments: &[TranscriptSegment]) -> String {
         }
     }
     out
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64, bool)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (core, has_prerelease) = match trimmed.split_once('-') {
+        Some((c, _)) => (c, true),
+        None => (trimmed, false),
+    };
+    let core = core.split('+').next().unwrap_or(core);
+    let mut parts = core.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next().unwrap_or("0").parse().ok()?;
+    let patch: u64 = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch, has_prerelease))
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    let (Some((cmaj, cmin, cpat, cpre)), Some((lmaj, lmin, lpat, lpre))) =
+        (parse_semver_tuple(current), parse_semver_tuple(latest))
+    else {
+        return false;
+    };
+    match (lmaj, lmin, lpat).cmp(&(cmaj, cmin, cpat)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => cpre && !lpre,
+    }
+}
+
+fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("仅支持打开 http:// 或 https:// 链接".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("链接包含非法空白或控制字符".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, String> {
+    let current_version = app.package_info().version.to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent(format!("CineLingo/{current_version}"))
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
+
+    let resp = client
+        .get(GITHUB_LATEST_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|e| format!("连接 GitHub 失败: {e}"))?;
+
+    let release: Option<GithubReleaseDto> = if resp.status().is_success() {
+        Some(
+            resp.json::<GithubReleaseDto>()
+                .await
+                .map_err(|e| format!("解析最新版本信息失败: {e}"))?,
+        )
+    } else if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        // Fallback when only pre-releases exist or no stable release is published yet
+        let list_resp = client
+            .get(GITHUB_RELEASES_LIST_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| format!("连接 GitHub 失败: {e}"))?;
+        if list_resp.status().is_success() {
+            let items = list_resp
+                .json::<Vec<GithubReleaseDto>>()
+                .await
+                .map_err(|e| format!("解析发行版列表失败: {e}"))?;
+            items.into_iter().next()
+        } else {
+            None
+        }
+    } else {
+        return Err(format!("GitHub API 返回异常状态: HTTP {}", resp.status().as_u16()));
+    };
+
+    if let Some(rel) = release {
+        let latest_clean = rel
+            .tag_name
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .to_string();
+        let has_update = is_newer_version(&current_version, &latest_clean);
+        let release_url = validate_external_url(&rel.html_url)
+            .unwrap_or_else(|_| GITHUB_RELEASES_PAGE_URL.to_string());
+        Ok(AppUpdateInfo {
+            current_version,
+            latest_version: Some(latest_clean),
+            has_update,
+            release_url,
+            repo_url: GITHUB_REPO_URL.to_string(),
+            published_at: rel.published_at,
+        })
+    } else {
+        Ok(AppUpdateInfo {
+            current_version,
+            latest_version: None,
+            has_update: false,
+            release_url: GITHUB_RELEASES_PAGE_URL.to_string(),
+            repo_url: GITHUB_REPO_URL.to_string(),
+            published_at: None,
+        })
+    }
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let valid_url = validate_external_url(&url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &valid_url])
+            .spawn()
+            .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&valid_url)
+            .spawn()
+            .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&valid_url)
+            .spawn()
+            .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_newer_version_semver_comparison() {
+        assert!(is_newer_version("0.3.0", "0.3.1"));
+        assert!(is_newer_version("0.3.0", "v0.4.0"));
+        assert!(is_newer_version("0.3.0", "1.0.0"));
+        assert!(is_newer_version("0.3.0-beta.1", "0.3.0"));
+        assert!(!is_newer_version("0.3.0", "0.3.0"));
+        assert!(!is_newer_version("0.3.0", "v0.2.9"));
+        assert!(!is_newer_version("1.0.0", "0.9.9"));
+        assert!(!is_newer_version("0.3.0", "invalid"));
+    }
+
+    #[test]
+    fn test_validate_external_url_security() {
+        assert!(validate_external_url("https://github.com/Inasayang/cinelingo").is_ok());
+        assert!(validate_external_url("https://github.com/Inasayang/cinelingo/releases/tag/v0.3.0").is_ok());
+        assert!(validate_external_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com/a b").is_err());
+    }
 }
