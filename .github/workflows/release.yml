@@ -13,6 +13,8 @@ jobs:
   build-windows:
     runs-on: windows-2022
     timeout-minutes: 90
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -99,3 +101,13 @@ jobs:
             See the assets below to download the installer (`.exe` / `.msi`).
           releaseDraft: true
           prerelease: false
+
+      - name: Upload installers as workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineLingo-Windows-CUDA
+          if-no-files-found: ignore
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
