@@ -10,7 +10,124 @@ permissions:
   contents: write
 
 jobs:
+  # Fast pre-flight (~10s): verify token permissions and create/locate the draft Release
+  # BEFORE spending 20+ minutes compiling CUDA + Rust on Windows.
+  prepare-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      release_id: ${{ steps.release.outputs.release_id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Read app version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Target release tag: ${TAG} (ref=${GITHUB_REF}, sha=${GITHUB_SHA})"
+
+      - name: Ensure GitHub Release exists (with full diagnostics)
+        id: release
+        shell: bash
+        env:
+          CUSTOM_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          DEFAULT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag_name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CUSTOM_TOKEN}" ]; then
+            TOKEN="${CUSTOM_TOKEN}"
+            TOKEN_SOURCE="secrets.RELEASE_TOKEN"
+          else
+            TOKEN="${DEFAULT_TOKEN}"
+            TOKEN_SOURCE="secrets.GITHUB_TOKEN"
+          fi
+
+          case "${TOKEN}" in
+            ghp_*) TOKEN_TYPE="classic-pat (ghp_)" ;;
+            github_pat_*) TOKEN_TYPE="fine-grained-pat (github_pat_)" ;;
+            ghs_*) TOKEN_TYPE="github-actions-token (ghs_)" ;;
+            *) TOKEN_TYPE="other" ;;
+          esac
+          echo "Using ${TOKEN_SOURCE} [${TOKEN_TYPE}]"
+
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+
+          # 1. Check existing releases (including drafts) for matching tag_name
+          HTTP_CODE=$(curl -sS -D list_headers.txt -o releases.json -w "%{http_code}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${API}/releases?per_page=100")
+
+          if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
+            echo "::error::Failed to list releases (HTTP ${HTTP_CODE})"
+            grep -iE '^(http/|x-accepted-github-permissions:|x-oauth-scopes:|x-github-request-id:)' list_headers.txt || true
+            cat releases.json
+            exit 1
+          fi
+
+          EXISTING_ID=$(jq -r --arg tag "${TAG}" '[.[] | select(.tag_name == $tag)][0].id // empty' releases.json)
+          if [ -n "${EXISTING_ID}" ]; then
+            echo "Found existing release id=${EXISTING_ID} for tag ${TAG}"
+            echo "release_id=${EXISTING_ID}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 2. Create draft release
+          TAG_EXISTS=$(git ls-remote --tags origin "refs/tags/${TAG}" | wc -l)
+          BODY="Windows build with Whisper CUDA + DirectML GPU support.\nSee the assets below to download the installer (\`.exe\` / \`.msi\`)."
+
+          if [ "${TAG_EXISTS}" -gt 0 ]; then
+            PAYLOAD=$(jq -n \
+              --arg tag "${TAG}" \
+              --arg name "CineLingo ${TAG}" \
+              --arg body "$(printf '%b' "${BODY}")" \
+              '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}')
+          else
+            PAYLOAD=$(jq -n \
+              --arg tag "${TAG}" \
+              --arg name "CineLingo ${TAG}" \
+              --arg body "$(printf '%b' "${BODY}")" \
+              --arg commit "${GITHUB_SHA}" \
+              '{tag_name: $tag, target_commitish: $commit, name: $name, body: $body, draft: true, prerelease: false}')
+          fi
+
+          HTTP_CODE=$(curl -sS -D create_headers.txt -o create_resp.json -w "%{http_code}" \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "Content-Type: application/json" \
+            -d "${PAYLOAD}" \
+            "${API}/releases")
+
+          if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
+            echo "::error::Failed to create release for ${TAG} (HTTP ${HTTP_CODE}) using ${TOKEN_SOURCE} [${TOKEN_TYPE}]"
+            echo "--- Response Headers ---"
+            grep -iE '^(http/|x-accepted-github-permissions:|x-oauth-scopes:|x-github-request-id:)' create_headers.txt || true
+            echo "--- Response Body ---"
+            cat create_resp.json
+            exit 1
+          fi
+
+          NEW_ID=$(jq -r '.id' create_resp.json)
+          echo "Created draft release id=${NEW_ID} for tag ${TAG}"
+          echo "release_id=${NEW_ID}" >> "$GITHUB_OUTPUT"
+
   build-windows:
+    needs: prepare-release
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
@@ -86,21 +203,65 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and release Tauri app
-        uses: tauri-apps/tauri-action@v0
+      - name: Build Tauri Windows installers
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           CL: /utf-8
           CFLAGS: /utf-8
           CXXFLAGS: /utf-8
-        with:
-          tagName: v__VERSION__
-          releaseName: CineLingo v__VERSION__
-          releaseBody: |
-            Windows build with Whisper CUDA + DirectML GPU support.
-            See the assets below to download the installer (`.exe` / `.msi`).
-          releaseDraft: true
-          prerelease: false
+        run: bun run tauri build
+
+      - name: Upload installers to GitHub Release
+        shell: pwsh
+        env:
+          CUSTOM_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          DEFAULT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $token = if ($env:CUSTOM_TOKEN) { $env:CUSTOM_TOKEN } else { $env:DEFAULT_TOKEN }
+          $repo = $env:GITHUB_REPOSITORY
+          $releaseId = $env:RELEASE_ID
+
+          $files = @()
+          $files += Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue
+          $files += Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
+          if ($files.Count -eq 0) {
+            throw "No .exe or .msi installers found under src-tauri/target/release/bundle/"
+          }
+
+          $headers = @{
+            Accept                 = "application/vnd.github+json"
+            Authorization          = "Bearer $token"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+
+          # Delete any pre-existing asset with the same filename so re-runs replace cleanly
+          $existingAssets = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/$releaseId/assets" -Headers $headers
+          foreach ($file in $files) {
+            $match = $existingAssets | Where-Object { $_.name -eq $file.Name }
+            if ($match) {
+              Write-Host "Replacing existing release asset $($file.Name) (id=$($match.id))..."
+              Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$repo/releases/assets/$($match.id)" -Headers $headers | Out-Null
+            }
+
+            $encodedName = [System.Uri]::EscapeDataString($file.Name)
+            $uploadUrl = "https://uploads.github.com/repos/$repo/releases/$releaseId/assets?name=$encodedName"
+            Write-Host "Uploading $($file.Name) ($([math]::Round($file.Length / 1MB, 2)) MB)..."
+            $respFile = Join-Path $env:TEMP "upload_resp.json"
+            $httpCode = curl.exe -sS -o $respFile -w "%{http_code}" -X POST `
+              -H "Accept: application/vnd.github+json" `
+              -H "Authorization: Bearer $token" `
+              -H "X-GitHub-Api-Version: 2022-11-28" `
+              -H "Content-Type: application/octet-stream" `
+              --data-binary "@$($file.FullName)" `
+              $uploadUrl
+            if ([int]$httpCode -lt 200 -or [int]$httpCode -ge 300) {
+              Write-Host (Get-Content $respFile -Raw)
+              throw "Failed to upload $($file.Name) to Release #$releaseId (HTTP $httpCode)"
+            }
+          }
+          Write-Host "Successfully uploaded $($files.Count) installer(s) to Release #$releaseId."
 
       - name: Upload installers as workflow artifact
         if: always()
