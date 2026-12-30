@@ -85,23 +85,23 @@ jobs:
             exit 0
           fi
 
-          # 2. Create draft release
+          # 2. Create draft release with auto-generated release notes appended after summary
           TAG_EXISTS=$(git ls-remote --tags origin "refs/tags/${TAG}" | wc -l)
-          BODY="Windows build with Whisper CUDA + DirectML GPU support.\nSee the assets below to download the installer (\`.exe\` / \`.msi\`)."
+          BODY="Windows build with Whisper CUDA + DirectML GPU support.\nSee the assets below to download the installer (\`.exe\` / \`.msi\`).\n"
 
           if [ "${TAG_EXISTS}" -gt 0 ]; then
             PAYLOAD=$(jq -n \
               --arg tag "${TAG}" \
               --arg name "CineLingo ${TAG}" \
               --arg body "$(printf '%b' "${BODY}")" \
-              '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}')
+              '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false, generate_release_notes: true}')
           else
             PAYLOAD=$(jq -n \
               --arg tag "${TAG}" \
               --arg name "CineLingo ${TAG}" \
               --arg body "$(printf '%b' "${BODY}")" \
               --arg commit "${GITHUB_SHA}" \
-              '{tag_name: $tag, target_commitish: $commit, name: $name, body: $body, draft: true, prerelease: false}')
+              '{tag_name: $tag, target_commitish: $commit, name: $name, body: $body, draft: true, prerelease: false, generate_release_notes: true}')
           fi
 
           HTTP_CODE=$(curl -sS -D create_headers.txt -o create_resp.json -w "%{http_code}" \
