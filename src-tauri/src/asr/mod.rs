@@ -343,9 +343,18 @@ impl Drop for ActiveTaskCleanupGuard {
     }
 }
 
+struct CachedVadResult {
+    file_hash: String,
+    samples_len: usize,
+    max_segment_sec_bits: u64,
+    silero_path: Option<PathBuf>,
+    segments: Arc<Vec<vad::SpeechSegment>>,
+}
+
 pub struct AsrManager {
     active_task: Arc<Mutex<Option<ActiveTask>>>,
     cached_engine: Arc<Mutex<Option<CachedEngine>>>,
+    cached_vad: Arc<Mutex<Option<CachedVadResult>>>,
     gpu_load_limit: Arc<AtomicU8>,
 }
 
@@ -364,6 +373,7 @@ impl AsrManager {
         Self {
             active_task: Arc::new(Mutex::new(None)),
             cached_engine: Arc::new(Mutex::new(None)),
+            cached_vad: Arc::new(Mutex::new(None)),
             gpu_load_limit: Arc::new(AtomicU8::new(limit_percent.clamp(10, 100))),
         }
     }
@@ -471,6 +481,7 @@ impl AsrManager {
 
         let active_task = Arc::clone(&self.active_task);
         let cached_engine = Arc::clone(&self.cached_engine);
+        let cached_vad = Arc::clone(&self.cached_vad);
         let gpu_load_limit = Arc::clone(&self.gpu_load_limit);
         let task_id_clone = task_id.clone();
 
@@ -486,6 +497,7 @@ impl AsrManager {
                 &registry,
                 &audio_cache,
                 &cached_engine,
+                &cached_vad,
                 &gpu_load_limit,
                 &task_id_clone,
                 &req,
@@ -526,6 +538,7 @@ fn run_pipeline(
     registry: &Arc<ModelRegistry>,
     audio_cache: &Arc<AudioCacheManager>,
     cached_engine: &Arc<Mutex<Option<CachedEngine>>>,
+    cached_vad: &Arc<Mutex<Option<CachedVadResult>>>,
     gpu_load_limit: &Arc<AtomicU8>,
     task_id: &str,
     req: &TranscribeRequest,
@@ -575,8 +588,19 @@ fn run_pipeline(
         ));
     }
 
-    // 3. Load cached decoded audio, or decode & immediately save to cache if missing
-    if audio_cache.get_valid_cache(&req.file_hash, db)?.is_some() {
+    // 3. Load cached decoded audio, or decode & save in parallel with streaming Silero VAD
+    let silero_path = registry.resolve_silero_vad_path();
+    let mut vad_config = vad::VadConfig::default();
+    if req.use_gpu && gpu_load_limit.load(Ordering::Relaxed).clamp(10, 100) < 100 {
+        vad_config.max_segment_sec = 10.0;
+    }
+
+    let has_audio_cache = audio_cache.get_valid_cache(&req.file_hash, db)?.is_some();
+    let mut pipelined_vad_tx: Option<std::sync::mpsc::SyncSender<Vec<f32>>> = None;
+    let mut pipelined_vad_handle: Option<std::thread::JoinHandle<Result<vad::StreamingVad>>> =
+        None;
+
+    if has_audio_cache {
         emit_status(
             app,
             task_id,
@@ -591,12 +615,28 @@ fn run_pipeline(
             task_id,
             control,
             "decoding",
-            "未找到音频缓存，正在解码并保存到本地缓存...",
+            "未找到音频缓存，正在并行解码音频与语音端点检测...",
             0.05,
         );
+        // Spawn a producer-consumer Silero VAD worker that processes 16kHz chunks
+        // concurrently while the decoder reads the video and writes the WAV cache.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(16);
+        let vad_model_for_thread = silero_path.clone();
+        let cancel_for_vad = Arc::clone(control.cancel_flag());
+        pipelined_vad_tx = Some(tx);
+        pipelined_vad_handle = Some(std::thread::spawn(move || {
+            let mut streaming_vad = vad::StreamingVad::new(vad_model_for_thread.as_deref());
+            while let Ok(chunk) = rx.recv() {
+                if cancel_for_vad.load(Ordering::Relaxed) {
+                    return Err(anyhow!("识别已取消"));
+                }
+                streaming_vad.feed(&chunk, &cancel_for_vad)?;
+            }
+            Ok(streaming_vad)
+        }));
     }
 
-    let (samples_16k, audio_info, audio_from_cache) = audio_cache.decode_and_save_sync(
+    let decode_res = audio_cache.decode_and_save_streaming_sync(
         db,
         Path::new(&req.file_path),
         &req.file_hash,
@@ -621,7 +661,27 @@ fn run_pipeline(
                 );
             }
         },
-    )?;
+        &mut |chunk_16k| {
+            if let Some(ref tx) = pipelined_vad_tx {
+                // If receiver exited early (e.g. cancelled), ignore send error so decode exits cleanly
+                let _ = tx.send(chunk_16k.to_vec());
+            }
+            Ok(())
+        },
+    );
+
+    // Close channel so the pipelined VAD worker finishes processing all queued chunks
+    drop(pipelined_vad_tx);
+
+    let (samples_16k, audio_info, audio_from_cache) = match decode_res {
+        Ok(res) => res,
+        Err(err) => {
+            if let Some(handle) = pipelined_vad_handle.take() {
+                let _ = handle.join();
+            }
+            return Err(err);
+        }
+    };
 
     if !audio_from_cache {
         let _ = app.emit(
@@ -636,10 +696,13 @@ fn run_pipeline(
     }
 
     if control.is_cancelled() {
+        if let Some(handle) = pipelined_vad_handle.take() {
+            let _ = handle.join();
+        }
         return Err(anyhow!("识别已取消"));
     }
 
-    // Check pause before VAD
+    // Check pause before VAD finalization
     let Some(paused_dur) = control.wait_if_paused(
         || {
             let _g = control.lock_status_emit();
@@ -668,30 +731,94 @@ fn run_pipeline(
             }
         },
     ) else {
+        if let Some(handle) = pipelined_vad_handle.take() {
+            let _ = handle.join();
+        }
         return Err(anyhow!("识别已取消"));
     };
     total_paused += paused_dur;
 
-    // 4. VAD segmentation (Silero VAD ONNX if installed, else adaptive energy VAD)
-    emit_status(
-        app,
-        task_id,
-        control,
-        "vad",
-        "正在执行语音端点检测与断句 (VAD)...",
-        0.22,
-    );
-    let silero_path = registry.resolve_silero_vad_path();
-    let mut vad_config = vad::VadConfig::default();
-    if req.use_gpu && gpu_load_limit.load(Ordering::Relaxed).clamp(10, 100) < 100 {
-        vad_config.max_segment_sec = 10.0;
-    }
-    let speech_chunks = vad::detect_speech_segments(
-        &samples_16k,
-        silero_path.as_deref(),
-        &vad_config,
-        control.cancel_flag(),
-    )?;
+    // 4. VAD segmentation (reuse cached segments, finalize pipelined VAD, or run batch VAD)
+    let max_seg_bits = vad_config.max_segment_sec.to_bits();
+    let cached_segments = if audio_from_cache {
+        cached_vad.lock().unwrap().as_ref().and_then(|entry| {
+            if entry.file_hash == req.file_hash
+                && entry.samples_len == samples_16k.len()
+                && entry.max_segment_sec_bits == max_seg_bits
+                && entry.silero_path == silero_path
+            {
+                Some(Arc::clone(&entry.segments))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    let speech_chunks = if let Some(chunks) = cached_segments {
+        emit_status(
+            app,
+            task_id,
+            control,
+            "vad",
+            "已命中语音端点检测缓存，直接进入模型加载...",
+            0.26,
+        );
+        chunks
+    } else if !audio_from_cache && pipelined_vad_handle.is_some() {
+        emit_status(
+            app,
+            task_id,
+            control,
+            "vad",
+            "正在完成并行语音端点检测与断句 (VAD)...",
+            0.24,
+        );
+        let handle = pipelined_vad_handle.take().unwrap();
+        let streaming_vad = handle
+            .join()
+            .map_err(|_| anyhow!("并行 VAD 工作线程异常退出"))??;
+        let chunks = Arc::new(streaming_vad.finish(
+            &samples_16k,
+            &vad_config,
+            control.cancel_flag(),
+        )?);
+        *cached_vad.lock().unwrap() = Some(CachedVadResult {
+            file_hash: req.file_hash.clone(),
+            samples_len: samples_16k.len(),
+            max_segment_sec_bits: max_seg_bits,
+            silero_path: silero_path.clone(),
+            segments: Arc::clone(&chunks),
+        });
+        chunks
+    } else {
+        if let Some(handle) = pipelined_vad_handle.take() {
+            let _ = handle.join();
+        }
+        emit_status(
+            app,
+            task_id,
+            control,
+            "vad",
+            "正在执行语音端点检测与断句 (VAD)...",
+            0.22,
+        );
+        let chunks = Arc::new(vad::detect_speech_segments(
+            &samples_16k,
+            silero_path.as_deref(),
+            &vad_config,
+            control.cancel_flag(),
+        )?);
+        *cached_vad.lock().unwrap() = Some(CachedVadResult {
+            file_hash: req.file_hash.clone(),
+            samples_len: samples_16k.len(),
+            max_segment_sec_bits: max_seg_bits,
+            silero_path: silero_path.clone(),
+            segments: Arc::clone(&chunks),
+        });
+        chunks
+    };
 
     if speech_chunks.is_empty() {
         let _ = app.emit(

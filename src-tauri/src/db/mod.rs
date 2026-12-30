@@ -3,6 +3,8 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
+    collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -68,6 +70,11 @@ impl Database {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16384;
+            PRAGMA mmap_size = 67108864;
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -112,6 +119,8 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_segments_transcript ON segments(transcript_id, segment_index);
+            CREATE INDEX IF NOT EXISTS idx_videos_last_opened ON videos(last_opened_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_transcripts_file_hash ON transcripts(file_hash);
 
             CREATE TABLE IF NOT EXISTS audio_cache (
                 file_hash TEXT PRIMARY KEY,
@@ -292,7 +301,7 @@ impl Database {
 
     pub fn list_recent_videos(&self, limit: usize) -> Result<Vec<RecentVideo>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT file_hash, file_path, file_name, duration_sec, last_position_sec,
                     last_model_id, last_language, last_opened_at
              FROM videos
@@ -301,42 +310,54 @@ impl Database {
         )?;
 
         let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, f64>(3)?,
-                row.get::<_, f64>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, String>(7)?,
-            ))
+            Ok(RecentVideo {
+                file_hash: row.get(0)?,
+                file_path: row.get(1)?,
+                file_name: row.get(2)?,
+                duration_sec: row.get(3)?,
+                last_position_sec: row.get(4)?,
+                last_model_id: row.get(5)?,
+                last_language: row.get(6)?,
+                last_opened_at: row.get(7)?,
+                cached_models: Vec::new(),
+            })
         })?;
 
         let mut list = Vec::new();
         for item in rows {
-            let (
-                file_hash,
-                file_path,
-                file_name,
-                duration_sec,
-                last_position_sec,
-                last_model_id,
-                last_language,
-                last_opened_at,
-            ) = item?;
-            let cached_models = query_cached_models(&conn, &file_hash)?;
-            list.push(RecentVideo {
-                file_hash,
-                file_path,
-                file_name,
-                duration_sec,
-                last_position_sec,
-                last_model_id,
-                last_language,
-                last_opened_at,
-                cached_models,
-            });
+            list.push(item?);
+        }
+        if list.is_empty() {
+            return Ok(list);
+        }
+
+        // Fetch cached models for all recent videos in a single batch query (eliminates N+1)
+        let placeholders = std::iter::repeat("?")
+            .take(list.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT DISTINCT file_hash, model_id FROM transcripts WHERE file_hash IN ({placeholders})"
+        );
+        let mut models_stmt = conn.prepare(&sql)?;
+        let hash_params: Vec<&dyn rusqlite::ToSql> = list
+            .iter()
+            .map(|v| &v.file_hash as &dyn rusqlite::ToSql)
+            .collect();
+        let model_rows = models_stmt.query_map(hash_params.as_slice(), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+
+        let mut models_by_hash: HashMap<String, Vec<String>> = HashMap::with_capacity(list.len());
+        for row in model_rows {
+            let (hash, model_id) = row?;
+            models_by_hash.entry(hash).or_default().push(model_id);
+        }
+
+        for video in &mut list {
+            if let Some(models) = models_by_hash.remove(&video.file_hash) {
+                video.cached_models = models;
+            }
         }
         Ok(list)
     }
@@ -385,13 +406,17 @@ impl Database {
         let transcript_id = tx.last_insert_rowid();
 
         {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "INSERT INTO segments
                  (transcript_id, segment_index, start_sec, end_sec, text, language, emotion, event, words_json, bookmarked, note)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, '')",
             )?;
             for seg in segments {
-                let words_json = serde_json::to_string(&seg.words)?;
+                let words_json: Cow<'_, str> = if seg.words.is_empty() {
+                    Cow::Borrowed("[]")
+                } else {
+                    Cow::Owned(serde_json::to_string(&seg.words)?)
+                };
                 stmt.execute(params![
                     transcript_id,
                     seg.segment_index as i64,
@@ -401,7 +426,7 @@ impl Database {
                     seg.language,
                     seg.emotion,
                     seg.event,
-                    words_json,
+                    words_json.as_ref(),
                 ])?;
             }
         }
@@ -429,7 +454,7 @@ impl Database {
             return Ok(None);
         };
 
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, segment_index, start_sec, end_sec, text, language, emotion, event, words_json, bookmarked, note
              FROM segments
              WHERE transcript_id = ?1
@@ -438,8 +463,11 @@ impl Database {
 
         let rows = stmt.query_map(params![transcript_id], |row| {
             let words_json: String = row.get(8)?;
-            let words: Vec<WordTimestamp> =
-                serde_json::from_str(&words_json).unwrap_or_default();
+            let words: Vec<WordTimestamp> = if words_json.is_empty() || words_json == "[]" {
+                Vec::new()
+            } else {
+                serde_json::from_str(&words_json).unwrap_or_default()
+            };
             Ok(TranscriptSegment {
                 id: row.get(0)?,
                 segment_index: row.get::<_, i64>(1)? as usize,
@@ -497,7 +525,7 @@ impl Database {
 
     pub fn list_video_transcripts(&self, file_hash: &str) -> Result<Vec<CachedTranscriptMeta>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT t.model_id,
                     t.language,
                     COUNT(s.id) AS segment_count,
@@ -558,7 +586,7 @@ impl Database {
 
 fn query_cached_models(conn: &Connection, file_hash: &str) -> Result<Vec<String>> {
     let mut stmt =
-        conn.prepare("SELECT DISTINCT model_id FROM transcripts WHERE file_hash = ?1")?;
+        conn.prepare_cached("SELECT DISTINCT model_id FROM transcripts WHERE file_hash = ?1")?;
     let rows = stmt.query_map(params![file_hash], |row| row.get::<_, String>(0))?;
     let mut models = Vec::new();
     for m in rows {

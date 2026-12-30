@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -7,10 +7,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
   Crosshair,
   Download,
-  Edit3,
   FileAudio,
   Gauge,
   Languages,
@@ -18,19 +16,15 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Repeat,
   Search,
   Sparkles,
   Square,
-  StickyNote,
   Subtitles,
   Trash2,
   X,
   Zap,
 } from "lucide-react";
 import {
-  getEmotionLabel,
-  getEventLabel,
   getGpuLoadPresets,
   getLanguageOptions,
   getLocalizedModelMeta,
@@ -46,16 +40,11 @@ import type {
   TranscriptSegment,
 } from "../../types";
 import { TRANSITION_FAST } from "../../utils/motion";
-import {
-  findActiveSegmentIndex,
-  formatBytes,
-  formatTime,
-} from "../../utils/time";
+import { formatBytes, formatTime } from "../../utils/time";
 import {
   findCachedTranscript,
   formatTranscriptTime,
   getModelCachedLanguages,
-  reflowSubtitleLines,
   resolveLanguageOnModelChange,
 } from "../../utils/transcript";
 import {
@@ -71,17 +60,18 @@ import {
   NumberTicker,
   ShimmerButton,
 } from "../ui/MagicEffects";
-import { RubyText } from "../ui/RubyText";
 import { shouldAnnotateFurigana } from "../../utils/furigana";
+import { TranscriptRow } from "./TranscriptRow";
 
-export const TranscriptPanel: React.FC = () => {
+export const TranscriptPanel: React.FC = React.memo(() => {
   const { locale, t } = useI18n();
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledRowRef = useRef<number>(-1);
   const rafScrollRef = useRef<number | null>(null);
 
   const media = useAppStore((s) => s.media);
-  const currentTime = useAppStore((s) => s.currentTime);
+  const activeSegIdx = useAppStore((s) => s.activeSegmentIndex);
+  const nearestSegIdx = useAppStore((s) => s.nearestSegmentIndex);
   const seekTarget = useAppStore((s) => s.seekTarget);
   const segments = useAppStore((s) => s.segments);
   const modelsOverview = useAppStore((s) => s.modelsOverview);
@@ -328,13 +318,14 @@ export const TranscriptPanel: React.FC = () => {
     [selectedModel, locale]
   );
 
-  const activeSegIdx = useMemo(
-    () => findActiveSegmentIndex(segments, currentTime),
-    [segments, currentTime]
-  );
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const hasFilter = deferredSearchQuery.trim().length > 0 || bookmarkedOnly;
 
   const filteredSegments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
+    if (!q && !bookmarkedOnly) {
+      return segments;
+    }
     return segments.filter((seg) => {
       if (bookmarkedOnly && !seg.bookmarked) return false;
       if (q && !seg.text.toLowerCase().includes(q) && !seg.note.toLowerCase().includes(q)) {
@@ -342,23 +333,40 @@ export const TranscriptPanel: React.FC = () => {
       }
       return true;
     });
-  }, [segments, searchQuery, bookmarkedOnly]);
+  }, [segments, deferredSearchQuery, bookmarkedOnly]);
 
+  // O(1) lookup when unfiltered; O(log N) binary search by segment_index when filtered
   const activeFilteredRow = useMemo(() => {
     if (activeSegIdx < 0) return -1;
-    return filteredSegments.findIndex((s) => s.segment_index === activeSegIdx);
-  }, [filteredSegments, activeSegIdx]);
+    if (!hasFilter) return activeSegIdx < filteredSegments.length ? activeSegIdx : -1;
+    let lo = 0;
+    let hi = filteredSegments.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const idx = filteredSegments[mid].segment_index;
+      if (idx === activeSegIdx) return mid;
+      if (idx < activeSegIdx) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return -1;
+  }, [filteredSegments, activeSegIdx, hasFilter]);
 
-  // Nearest row at or before currentTime (keeps list aligned even during silent gaps between lines)
+  // Nearest row at or before currentTime (keeps list aligned even during silent gaps)
   const nearestFilteredRow = useMemo(() => {
     if (activeFilteredRow >= 0) return activeFilteredRow;
     if (filteredSegments.length === 0) return -1;
+    if (!hasFilter) {
+      return nearestSegIdx >= 0 && nearestSegIdx < filteredSegments.length
+        ? nearestSegIdx
+        : 0;
+    }
+    if (nearestSegIdx < 0) return 0;
     let lo = 0;
     let hi = filteredSegments.length - 1;
     let candidate = 0;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (filteredSegments[mid].start <= currentTime + 0.05) {
+      if (filteredSegments[mid].segment_index <= nearestSegIdx) {
         candidate = mid;
         lo = mid + 1;
       } else {
@@ -366,7 +374,7 @@ export const TranscriptPanel: React.FC = () => {
       }
     }
     return candidate;
-  }, [activeFilteredRow, filteredSegments, currentTime]);
+  }, [activeFilteredRow, filteredSegments, nearestSegIdx, hasFilter]);
 
   const rowVirtualizer = useVirtualizer({
     count: filteredSegments.length,
@@ -722,54 +730,129 @@ export const TranscriptPanel: React.FC = () => {
     await api.cancelTranscription();
   };
 
-  const persistSegmentUpdate = async (
-    seg: TranscriptSegment,
-    updates: Partial<Pick<TranscriptSegment, "text" | "bookmarked" | "note">>
-  ) => {
-    const nextText = updates.text ?? seg.text;
-    const nextBookmarked = updates.bookmarked ?? seg.bookmarked;
-    const nextNote = updates.note ?? seg.note;
-    patchSegment(seg.segment_index, {
-      text: nextText,
-      bookmarked: nextBookmarked,
-      note: nextNote,
-    });
-    if (!media) return;
-    try {
-      await api.updateSegment({
-        fileHash: media.file_hash,
-        modelId: selectedModelId,
-        language: selectedLanguage,
-        segmentIndex: seg.segment_index,
+  const persistSegmentUpdate = useCallback(
+    async (
+      seg: TranscriptSegment,
+      updates: Partial<Pick<TranscriptSegment, "text" | "bookmarked" | "note">>
+    ) => {
+      const nextText = updates.text ?? seg.text;
+      const nextBookmarked = updates.bookmarked ?? seg.bookmarked;
+      const nextNote = updates.note ?? seg.note;
+      patchSegment(seg.segment_index, {
         text: nextText,
         bookmarked: nextBookmarked,
         note: nextNote,
       });
-      if (updates.bookmarked !== undefined) {
-        void api
-          .listVideoTranscripts(media.file_hash)
-          .then(setCachedTranscripts)
-          .catch(() => {});
+      const state = useAppStore.getState();
+      if (!state.media) return;
+      try {
+        await api.updateSegment({
+          fileHash: state.media.file_hash,
+          modelId: state.selectedModelId,
+          language: state.selectedLanguage,
+          segmentIndex: seg.segment_index,
+          text: nextText,
+          bookmarked: nextBookmarked,
+          note: nextNote,
+        });
+        if (updates.bookmarked !== undefined) {
+          void api
+            .listVideoTranscripts(state.media.file_hash)
+            .then(setCachedTranscripts)
+            .catch(() => {});
+        }
+        if (
+          updates.text !== undefined &&
+          state.showFurigana &&
+          state.furiganaStatus?.available &&
+          shouldAnnotateFurigana(nextText, seg.language, state.selectedLanguage)
+        ) {
+          void api
+            .annotateJapaneseFurigana([nextText])
+            .then((res) => {
+              if (res[0]) {
+                patchFuriganaForSegment(seg.segment_index, res[0]);
+              }
+            })
+            .catch(() => {});
+        }
+      } catch (err) {
+        console.error("Failed to save segment edit:", err);
       }
-      if (
-        updates.text !== undefined &&
-        showFurigana &&
-        furiganaStatus?.available &&
-        shouldAnnotateFurigana(nextText, seg.language, selectedLanguage)
-      ) {
-        void api
-          .annotateJapaneseFurigana([nextText])
-          .then((res) => {
-            if (res[0]) {
-              patchFuriganaForSegment(seg.segment_index, res[0]);
-            }
-          })
-          .catch(() => {});
+    },
+    [patchFuriganaForSegment, patchSegment, setCachedTranscripts]
+  );
+
+  const editTextRef = useRef(editText);
+  editTextRef.current = editText;
+  const noteDraftRef = useRef(noteDraft);
+  noteDraftRef.current = noteDraft;
+
+  const handleRowToggleLoop = useCallback(
+    (seg: TranscriptSegment, isLooped: boolean) => {
+      if (isLooped) {
+        setLoopSentenceIndex(null);
+      } else {
+        setLoopSentenceIndex(seg.segment_index);
+        requestSeek(seg.start);
       }
-    } catch (err) {
-      console.error("Failed to save segment edit:", err);
-    }
-  };
+    },
+    [requestSeek, setLoopSentenceIndex]
+  );
+
+  const handleRowToggleBookmark = useCallback(
+    (seg: TranscriptSegment) => {
+      void persistSegmentUpdate(seg, { bookmarked: !seg.bookmarked });
+    },
+    [persistSegmentUpdate]
+  );
+
+  const handleRowStartEdit = useCallback((seg: TranscriptSegment) => {
+    setEditingIndex(seg.segment_index);
+    setEditText(seg.text);
+  }, []);
+
+  const handleRowCancelEdit = useCallback(() => {
+    setEditingIndex(null);
+  }, []);
+
+  const handleRowSaveEdit = useCallback(
+    (seg: TranscriptSegment) => {
+      void persistSegmentUpdate(seg, { text: editTextRef.current.trim() });
+      setEditingIndex(null);
+    },
+    [persistSegmentUpdate]
+  );
+
+  const handleRowToggleNote = useCallback(
+    (seg: TranscriptSegment, isNoteOpen: boolean) => {
+      if (isNoteOpen) {
+        setNoteOpenIndex(null);
+      } else {
+        setNoteOpenIndex(seg.segment_index);
+        setNoteDraft(seg.note);
+      }
+    },
+    []
+  );
+
+  const handleRowCloseNote = useCallback(() => {
+    setNoteOpenIndex(null);
+  }, []);
+
+  const handleRowSaveNote = useCallback(
+    (seg: TranscriptSegment) => {
+      void persistSegmentUpdate(seg, { note: noteDraftRef.current.trim() });
+      setNoteOpenIndex(null);
+    },
+    [persistSegmentUpdate]
+  );
+
+  const handleRowCopy = useCallback((seg: TranscriptSegment) => {
+    void navigator.clipboard.writeText(seg.text);
+    setCopiedIndex(seg.segment_index);
+    window.setTimeout(() => setCopiedIndex(null), 1200);
+  }, []);
 
   const handleExport = async (format: ExportFormat) => {
     setExportMenuOpen(false);
@@ -1743,12 +1826,8 @@ export const TranscriptPanel: React.FC = () => {
             >
               {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                 const seg = filteredSegments[virtualRow.index];
-                const isActive = seg.segment_index === activeSegIdx;
-                const isLooped = seg.segment_index === loopSentenceIndex;
                 const isEditing = editingIndex === seg.segment_index;
                 const isNoteOpen = noteOpenIndex === seg.segment_index;
-                const emo = getEmotionLabel(seg.emotion, locale);
-                const evt = getEventLabel(seg.event, locale);
 
                 return (
                   <div
@@ -1764,321 +1843,32 @@ export const TranscriptPanel: React.FC = () => {
                     }}
                     className="pb-2"
                   >
-                    <div
-                      className={`group relative rounded-xl border p-3 transition-colors duration-200 ${
-                        isActive
-                          ? "border-mint bg-mint/12 shadow-xs ring-1 ring-mint/35 dark:border-mint/70 dark:bg-mint/12 dark:ring-mint/25"
-                          : isLooped
-                            ? "border-honey bg-cream/55 dark:border-honey/50 dark:bg-honey/10"
-                            : "border-charcoal/12 bg-white hover:border-charcoal/30 hover:bg-charcoal/[0.02] dark:border-muted/30 dark:bg-charcoal/35 dark:hover:border-muted/60 dark:hover:bg-charcoal/55"
-                      }`}
-                    >
-                      {isActive && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-1 rounded-r-full bg-mint"
-                        />
-                      )}
-                      {/* Header row: timestamp + badges + actions */}
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            onClick={() => requestSeek(seg.start)}
-                            className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums transition ${
-                              isActive
-                                ? "bg-mint font-semibold text-black"
-                                : "bg-charcoal/[0.07] text-muted hover:bg-charcoal/15 hover:text-black dark:bg-charcoal dark:text-white/70 dark:hover:bg-muted/50 dark:hover:text-white"
-                            }`}
-                          >
-                            {formatTime(seg.start)}
-                          </button>
-
-                          {seg.language && (
-                            <span className="rounded bg-charcoal/[0.06] px-1.5 py-0.5 text-[10px] uppercase text-muted dark:bg-charcoal dark:text-white/65">
-                              {seg.language}
-                            </span>
-                          )}
-                          {emo && (
-                            <span className="rounded bg-cream/80 px-1.5 py-0.5 text-[10px] text-charcoal dark:bg-honey/15 dark:text-honey">
-                              {emo}
-                            </span>
-                          )}
-                          {evt && (
-                            <span className="rounded bg-coral/20 px-1.5 py-0.5 text-[10px] text-charcoal dark:bg-coral/15 dark:text-coral">
-                              {evt}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100">
-                          <button
-                            onClick={() => requestSeek(seg.start)}
-                            title={t("transcript.playSentence")}
-                            className="rounded p-1 text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (isLooped) {
-                                setLoopSentenceIndex(null);
-                              } else {
-                                setLoopSentenceIndex(seg.segment_index);
-                                requestSeek(seg.start);
-                              }
-                            }}
-                            title={
-                              isLooped
-                                ? t("transcript.stopLoopSentence")
-                                : t("transcript.loopSentence")
-                            }
-                            className={`rounded p-1 transition ${
-                              isLooped
-                                ? "bg-mint/25 text-black dark:bg-mint/20 dark:text-mint"
-                                : "text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
-                            }`}
-                          >
-                            <Repeat className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() =>
-                              void persistSegmentUpdate(seg, { bookmarked: !seg.bookmarked })
-                            }
-                            title={
-                              seg.bookmarked
-                                ? t("transcript.bookmarkRemove")
-                                : t("transcript.bookmarkAdd")
-                            }
-                            className={`rounded p-1 transition ${
-                              seg.bookmarked
-                                ? "text-coral dark:text-honey"
-                                : "text-muted hover:bg-charcoal/10 hover:text-coral dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-honey"
-                            }`}
-                          >
-                            <Bookmark
-                              className={`h-3.5 w-3.5 ${seg.bookmarked ? "fill-current" : ""}`}
-                            />
-                          </button>
-                          <button
-                            onClick={() => {
-                              setEditingIndex(seg.segment_index);
-                              setEditText(seg.text);
-                            }}
-                            title={t("transcript.editText")}
-                            className="rounded p-1 text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (isNoteOpen) {
-                                setNoteOpenIndex(null);
-                              } else {
-                                setNoteOpenIndex(seg.segment_index);
-                                setNoteDraft(seg.note);
-                              }
-                            }}
-                            title={t("transcript.addNote")}
-                            className={`rounded p-1 transition ${
-                              seg.note
-                                ? "text-charcoal dark:text-mint"
-                                : "text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
-                            }`}
-                          >
-                            <StickyNote className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => {
-                              void navigator.clipboard.writeText(seg.text);
-                              setCopiedIndex(seg.segment_index);
-                              window.setTimeout(() => setCopiedIndex(null), 1200);
-                            }}
-                            title={
-                              copiedIndex === seg.segment_index
-                                ? t("transcript.copied")
-                                : t("transcript.copyText")
-                            }
-                            className="rounded p-1 text-muted hover:bg-charcoal/10 hover:text-black dark:text-white/60 dark:hover:bg-white/10 dark:hover:text-white"
-                          >
-                            {copiedIndex === seg.segment_index ? (
-                              <Check className="h-3.5 w-3.5 text-mint" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Segment text or inline editor */}
-                      {isEditing ? (
-                        <div className="space-y-2">
-                          <textarea
-                            value={editText}
-                            onChange={(e) => setEditText(e.target.value)}
-                            rows={2}
-                            autoFocus
-                            className="w-full rounded-lg border border-mint bg-white p-2 text-sm text-black outline-none dark:border-mint/70 dark:bg-black dark:text-white"
-                          />
-                          <div className="flex justify-end gap-1.5">
-                            <button
-                              onClick={() => setEditingIndex(null)}
-                              className="rounded-md px-2.5 py-1 text-xs text-muted hover:bg-charcoal/10 dark:text-white/65 dark:hover:bg-white/10"
-                            >
-                              {t("transcript.cancelBtn")}
-                            </button>
-                            <button
-                              onClick={() => {
-                                void persistSegmentUpdate(seg, { text: editText.trim() });
-                                setEditingIndex(null);
-                              }}
-                              className="rounded-md bg-mint px-2.5 py-1 text-xs font-semibold text-black hover:bg-mint/85"
-                            >
-                              {t("transcript.save")}
-                            </button>
-                          </div>
-                        </div>
-                      ) : showFurigana && furiganaMap[seg.segment_index] ? (
-                        <div
-                          className="text-sm leading-[2.15] text-black dark:text-white"
-                          onDoubleClick={() => {
-                            setEditingIndex(seg.segment_index);
-                            setEditText(seg.text);
-                          }}
-                        >
-                          <RubyText
-                            text={seg.text}
-                            rubyTokens={furiganaMap[seg.segment_index]}
-                            words={seg.words}
-                            isActive={isActive}
-                            currentTime={currentTime}
-                            onWordClick={(timeSec) => requestSeek(timeSec)}
-                            wordTitle={(timeSec) =>
-                              t("transcript.jumpToWordTitle", {
-                                time: formatTime(timeSec),
-                              })
-                            }
-                            variant="transcript"
-                          />
-                        </div>
-                      ) : seg.words.length > 0 &&
-                        !seg.words.some((w) => w.word.includes("\uFFFD")) ? (
-                        <div
-                          className="text-sm leading-relaxed text-black dark:text-white"
-                          onDoubleClick={() => {
-                            setEditingIndex(seg.segment_index);
-                            setEditText(seg.text);
-                          }}
-                        >
-                          {seg.words.map((w, wi) => {
-                            const isWordActive =
-                              isActive && currentTime >= w.start && currentTime <= w.end + 0.08;
-                            const isCjk = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(
-                              w.word
-                            );
-                            return (
-                              <span
-                                key={wi}
-                                onClick={() => requestSeek(w.start)}
-                                className={`${
-                                  isCjk ? "mr-0 px-[1px]" : "mr-1 px-0.5"
-                                } inline-block cursor-pointer rounded transition ${
-                                  isWordActive
-                                    ? "bg-mint/35 text-black dark:bg-mint/30 dark:text-white"
-                                    : "hover:bg-charcoal/10 dark:hover:bg-white/12"
-                                }`}
-                                title={t("transcript.jumpToWordTitle", {
-                                  time: formatTime(w.start),
-                                })}
-                              >
-                                {w.word}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : seg.text.includes("\n") ? (
-                        <div
-                          onClick={() => requestSeek(seg.start)}
-                          onDoubleClick={() => {
-                            setEditingIndex(seg.segment_index);
-                            setEditText(seg.text);
-                          }}
-                          className="cursor-pointer"
-                        >
-                          {reflowSubtitleLines(seg.text).map((line, lineIdx) => (
-                            <p
-                              key={lineIdx}
-                              className={
-                                lineIdx === 0
-                                  ? "text-sm leading-relaxed text-black dark:text-white"
-                                  : "mt-0.5 text-xs leading-relaxed text-muted dark:text-white/75"
-                              }
-                            >
-                              {line}
-                            </p>
-                          ))}
-                        </div>
-                      ) : (
-                        <p
-                          onClick={() => requestSeek(seg.start)}
-                          onDoubleClick={() => {
-                            setEditingIndex(seg.segment_index);
-                            setEditText(seg.text);
-                          }}
-                          className="cursor-pointer text-sm leading-relaxed text-black dark:text-white"
-                        >
-                          {seg.text}
-                        </p>
-                      )}
-
-                      {/* Existing note display or editor */}
-                      {isNoteOpen ? (
-                        <div className="mt-2 space-y-1.5 border-t border-charcoal/12 pt-2 dark:border-muted/30">
-                          <input
-                            type="text"
-                            value={noteDraft}
-                            onChange={(e) => setNoteDraft(e.target.value)}
-                            placeholder={t("transcript.notePlaceholder")}
-                            autoFocus
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                void persistSegmentUpdate(seg, { note: noteDraft.trim() });
-                                setNoteOpenIndex(null);
-                              }
-                            }}
-                            className="w-full rounded-lg border border-charcoal/20 bg-white px-2.5 py-1.5 text-xs text-black placeholder-muted outline-none focus:border-mint dark:border-muted/40 dark:bg-black dark:text-white dark:placeholder-white/45"
-                          />
-                          <div className="flex justify-end gap-1.5">
-                            <button
-                              onClick={() => setNoteOpenIndex(null)}
-                              className="rounded px-2 py-0.5 text-[11px] text-muted hover:bg-charcoal/10 dark:text-white/65 dark:hover:bg-white/10"
-                            >
-                              {t("transcript.closeBtn")}
-                            </button>
-                            <button
-                              onClick={() => {
-                                void persistSegmentUpdate(seg, { note: noteDraft.trim() });
-                                setNoteOpenIndex(null);
-                              }}
-                              className="rounded bg-mint px-2 py-0.5 text-[11px] font-semibold text-black hover:bg-mint/85"
-                            >
-                              {t("transcript.saveNote")}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        seg.note && (
-                          <div
-                            onClick={() => {
-                              setNoteOpenIndex(seg.segment_index);
-                              setNoteDraft(seg.note);
-                            }}
-                            className="mt-2 cursor-pointer rounded-lg bg-cream/65 px-2.5 py-1 text-xs text-charcoal dark:bg-mint/12 dark:text-mint"
-                          >
-                            {t("transcript.notePrefix", { note: seg.note })}
-                          </div>
-                        )
-                      )}
-                    </div>
+                    <TranscriptRow
+                      seg={seg}
+                      locale={locale}
+                      t={t}
+                      isActive={seg.segment_index === activeSegIdx}
+                      isLooped={seg.segment_index === loopSentenceIndex}
+                      isEditing={isEditing}
+                      editText={isEditing ? editText : ""}
+                      isNoteOpen={isNoteOpen}
+                      noteDraft={isNoteOpen ? noteDraft : ""}
+                      isCopied={copiedIndex === seg.segment_index}
+                      showFurigana={showFurigana}
+                      rubyTokens={furiganaMap[seg.segment_index]}
+                      onSeek={requestSeek}
+                      onToggleLoop={handleRowToggleLoop}
+                      onToggleBookmark={handleRowToggleBookmark}
+                      onStartEdit={handleRowStartEdit}
+                      onChangeEditText={setEditText}
+                      onCancelEdit={handleRowCancelEdit}
+                      onSaveEdit={handleRowSaveEdit}
+                      onToggleNote={handleRowToggleNote}
+                      onChangeNoteDraft={setNoteDraft}
+                      onCloseNote={handleRowCloseNote}
+                      onSaveNote={handleRowSaveNote}
+                      onCopy={handleRowCopy}
+                    />
                   </div>
                 );
               })}
@@ -2110,4 +1900,4 @@ export const TranscriptPanel: React.FC = () => {
       </div>
     </div>
   );
-};
+});

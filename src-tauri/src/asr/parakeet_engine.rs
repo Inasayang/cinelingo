@@ -27,7 +27,7 @@ impl ParakeetTdtEngine {
         }
 
         let threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 8))
+            .map(|n| (n.get() * 3 / 4).clamp(2, 8))
             .unwrap_or(4);
 
         #[cfg(feature = "directml")]
@@ -102,7 +102,7 @@ impl ParakeetTdtEngine {
         self.model = None;
         self.using_gpu = false;
         let threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 8))
+            .map(|n| (n.get() * 3 / 4).clamp(2, 8))
             .unwrap_or(4);
         let cpu_model = load_cpu_model(&self.model_dir, threads)?;
         self.model = Some(cpu_model);
@@ -113,8 +113,8 @@ impl ParakeetTdtEngine {
 
 fn load_cpu_model(model_dir: &Path, threads: usize) -> Result<ParakeetTDT> {
     let env = get_ort_env()?.clone();
-    let cfg = ExecutionConfig::new()
-        .with_environment(env)
+    let enc_cfg = ExecutionConfig::new()
+        .with_environment(env.clone())
         .with_execution_provider(ExecutionProvider::Cpu)
         .with_intra_threads(threads)
         .with_inter_threads(1)
@@ -122,8 +122,29 @@ fn load_cpu_model(model_dir: &Path, threads: usize) -> Result<ParakeetTDT> {
             Ok(b.with_optimization_level(GraphOptimizationLevel::Level1)?
                 .with_disabled_optimizers("MatMulIntegerToFloatFusion")?)
         });
-    ParakeetTDT::from_pretrained_with_joint_config(model_dir, Some(cfg.clone()), Some(cfg))
+    let joint_cfg = ExecutionConfig::new()
+        .with_environment(env)
+        .with_execution_provider(ExecutionProvider::Cpu)
+        .with_intra_threads(threads.min(4))
+        .with_inter_threads(1)
+        .with_custom_configure(|b| {
+            Ok(b.with_optimization_level(GraphOptimizationLevel::Level1)?
+                .with_disabled_optimizers("MatMulIntegerToFloatFusion")?)
+        });
+    ParakeetTDT::from_pretrained_with_joint_config(model_dir, Some(enc_cfg), Some(joint_cfg))
         .map_err(|e| anyhow!("加载 Parakeet TDT (CPU) 失败: {e}"))
+}
+
+#[inline]
+fn sanitize_samples_to_vec(samples_16k: &[f32]) -> Vec<f32> {
+    if samples_16k.iter().all(|s| s.is_finite()) {
+        samples_16k.to_vec()
+    } else {
+        samples_16k
+            .iter()
+            .map(|&s| if s.is_finite() { s } else { 0.0 })
+            .collect()
+    }
 }
 
 impl AsrEngine for ParakeetTdtEngine {
@@ -149,10 +170,9 @@ impl AsrEngine for ParakeetTdtEngine {
             return Ok(Vec::new());
         }
 
-        let clean_samples: Vec<f32> = samples_16k
-            .iter()
-            .map(|&s| if s.is_finite() { s } else { 0.0 })
-            .collect();
+        // Build only ONE Vec on the GPU happy path (eliminating the previous double-copy
+        // per chunk); only re-materialize from `samples_16k` if rare DirectML fallback occurs.
+        let clean_samples = sanitize_samples_to_vec(samples_16k);
 
         let result = if self.using_gpu {
             let first_try = {
@@ -161,7 +181,7 @@ impl AsrEngine for ParakeetTdtEngine {
                     .as_mut()
                     .ok_or_else(|| anyhow!("Parakeet TDT 模型未初始化"))?;
                 model.transcribe_samples(
-                    clean_samples.clone(),
+                    clean_samples,
                     16_000,
                     1,
                     Some(TimestampMode::Words),
@@ -180,8 +200,9 @@ impl AsrEngine for ParakeetTdtEngine {
                         .model
                         .as_mut()
                         .ok_or_else(|| anyhow!("Parakeet TDT CPU 模型未初始化"))?;
+                    let retry_samples = sanitize_samples_to_vec(samples_16k);
                     model
-                        .transcribe_samples(clean_samples, 16_000, 1, Some(TimestampMode::Words))
+                        .transcribe_samples(retry_samples, 16_000, 1, Some(TimestampMode::Words))
                         .map_err(|e| anyhow!("Parakeet TDT 推理失败: {e}"))?
                 }
             }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowRightLeft,
@@ -42,10 +42,27 @@ function buildFontPreviewStack(fontName: string): string {
   return `"${escaped}", ${FALLBACK_FONT_STACK}`;
 }
 
-export const SettingsModal: React.FC = () => {
-  const { locale, setLocale, t } = useI18n();
+let cachedSystemFonts: string[] | null = null;
+
+export const SettingsModal: React.FC = React.memo(() => {
   const show = useAppStore((s) => s.showSettingsModal);
   const setShow = useAppStore((s) => s.setShowSettingsModal);
+  const handleClose = useCallback(() => setShow(false), [setShow]);
+
+  return (
+    <AnimatedModal
+      open={show}
+      onClose={handleClose}
+      maxWidthClass="max-w-2xl"
+      className="max-h-[86vh]"
+    >
+      <SettingsModalContent onClose={handleClose} />
+    </AnimatedModal>
+  );
+});
+
+const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { locale, setLocale, t } = useI18n();
 
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -65,10 +82,13 @@ export const SettingsModal: React.FC = () => {
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
 
-  const [systemFonts, setSystemFonts] = useState<string[] | null>(null);
+  const [systemFonts, setSystemFonts] = useState<string[] | null>(
+    () => cachedSystemFonts
+  );
   const [fontsLoading, setFontsLoading] = useState(false);
   const [fontsError, setFontsError] = useState<string | null>(null);
   const [fontSearch, setFontSearch] = useState("");
+  const deferredFontSearch = useDeferredValue(fontSearch);
   const [dirError, setDirError] = useState<string | null>(null);
 
   const [pendingModelsDir, setPendingModelsDir] = useState<{
@@ -88,7 +108,6 @@ export const SettingsModal: React.FC = () => {
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
-  const fontsFetchStartedRef = useRef(false);
   const fontListScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -98,33 +117,20 @@ export const SettingsModal: React.FC = () => {
     };
   }, []);
 
-  // Lazy-load system fonts & refresh directory info when modal opens; reset transient states on close
+  // Load system fonts (cached at module level) & refresh directory info when modal opens
   useEffect(() => {
-    if (!show) {
-      setDirError(null);
-      setPendingModelsDir(null);
-      setMigrateModels(true);
-      setModelsNotice(null);
-      setPendingAudioDir(null);
-      setMigrateAudio(true);
-      setAudioNotice(null);
-      return;
-    }
-    setDirError(null);
-
-    if (!fontsFetchStartedRef.current) {
-      fontsFetchStartedRef.current = true;
+    if (!cachedSystemFonts) {
       setFontsLoading(true);
       setFontsError(null);
       void api
         .listSystemFonts()
         .then((fonts) => {
+          cachedSystemFonts = fonts;
           if (mountedRef.current) {
             setSystemFonts(fonts);
           }
         })
         .catch((err) => {
-          fontsFetchStartedRef.current = false;
           if (mountedRef.current) {
             setFontsError(String(err));
           }
@@ -153,14 +159,14 @@ export const SettingsModal: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [show, setAudioCacheDirInfo, setModelsOverview]);
+  }, [setAudioCacheDirInfo, setModelsOverview]);
 
   const filteredFonts = useMemo(() => {
     if (!systemFonts) return [];
-    const q = fontSearch.trim().toLowerCase();
+    const q = deferredFontSearch.trim().toLowerCase();
     if (!q) return systemFonts;
     return systemFonts.filter((name) => name.toLowerCase().includes(q));
-  }, [systemFonts, fontSearch]);
+  }, [systemFonts, deferredFontSearch]);
 
   const fontVirtualizer = useVirtualizer({
     count: filteredFonts.length,
@@ -388,12 +394,7 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <AnimatedModal
-      open={show}
-      onClose={() => setShow(false)}
-      maxWidthClass="max-w-2xl"
-      className="max-h-[86vh]"
-    >
+    <>
         {/* Header */}
         <div className="flex items-center justify-between border-b border-charcoal/12 px-5 py-4 dark:border-muted/30">
           <div className="flex items-center gap-2.5">
@@ -410,7 +411,7 @@ export const SettingsModal: React.FC = () => {
             </div>
           </div>
           <button
-            onClick={() => setShow(false)}
+            onClick={onClose}
             aria-label={t("transcript.closeBtn")}
             className="rounded-lg p-1.5 text-muted transition hover:bg-charcoal/8 hover:text-black active:scale-95 dark:text-white/65 dark:hover:bg-white/10 dark:hover:text-white"
           >
@@ -947,6 +948,6 @@ export const SettingsModal: React.FC = () => {
             </SpotlightCard>
           </section>
         </div>
-    </AnimatedModal>
+    </>
   );
 };

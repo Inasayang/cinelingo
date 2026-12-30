@@ -574,42 +574,73 @@ impl AsrEngine for Qwen3AsrEngine {
             stream,
         };
 
-        if let Some(lang_name) = map_qwen3_language(language) {
-            if let (Ok(k), Ok(v)) = (CString::new("language"), CString::new(lang_name)) {
-                unsafe {
-                    (self.api.set_option)(stream_guard.stream, k.as_ptr(), v.as_ptr());
-                }
+        if let Some(lang_cstr) = map_qwen3_language_cstr(language) {
+            unsafe {
+                (self.api.set_option)(
+                    stream_guard.stream,
+                    c"language".as_ptr(),
+                    lang_cstr.as_ptr(),
+                );
             }
         }
+
+        let input_samples: std::borrow::Cow<'_, [f32]> =
+            if samples_16k.iter().all(|s| s.is_finite()) {
+                std::borrow::Cow::Borrowed(samples_16k)
+            } else {
+                std::borrow::Cow::Owned(
+                    samples_16k
+                        .iter()
+                        .map(|&s| if s.is_finite() { s } else { 0.0 })
+                        .collect(),
+                )
+            };
 
         unsafe {
             (self.api.accept_waveform)(
                 stream_guard.stream,
                 16_000,
-                samples_16k.as_ptr(),
+                input_samples.as_ptr(),
                 num_samples,
             );
             (self.api.decode_stream)(self.recognizer, stream_guard.stream);
         }
 
-        let json_ptr = unsafe { (self.api.get_result_json)(stream_guard.stream) };
-        let json_str = if !json_ptr.is_null() {
-            let s = unsafe { CStr::from_ptr(json_ptr) }
-                .to_string_lossy()
-                .into_owned();
-            unsafe { (self.api.destroy_result_json)(json_ptr) };
-            s
-        } else {
-            String::new()
+        struct JsonResultGuard<'a> {
+            api: &'a SherpaApi,
+            ptr: *const c_char,
+        }
+
+        impl Drop for JsonResultGuard<'_> {
+            fn drop(&mut self) {
+                if !self.ptr.is_null() {
+                    unsafe {
+                        (self.api.destroy_result_json)(self.ptr);
+                    }
+                    self.ptr = ptr::null();
+                }
+            }
+        }
+
+        let json_guard = JsonResultGuard {
+            api: &self.api,
+            ptr: unsafe { (self.api.get_result_json)(stream_guard.stream) },
         };
 
+        let parsed = if !json_guard.ptr.is_null() {
+            let borrowed = unsafe { CStr::from_ptr(json_guard.ptr) }.to_string_lossy();
+            parse_sherpa_json_result(&borrowed)?
+        } else {
+            SherpaJsonResult::default()
+        };
+
+        drop(json_guard);
         drop(stream_guard);
 
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("识别已取消"));
         }
 
-        let parsed = parse_sherpa_json_result(&json_str)?;
         if parsed.text.is_empty() {
             return Ok(Vec::new());
         }
@@ -675,6 +706,30 @@ pub fn map_qwen3_language(code: &str) -> Option<&'static str> {
         "de" => Some("German"),
         "es" => Some("Spanish"),
         _ => None,
+    }
+}
+
+fn map_qwen3_language_cstr(code: &str) -> Option<&'static CStr> {
+    match code.trim() {
+        "zh" | "ZH" | "Zh" => Some(c"Chinese"),
+        "en" | "EN" | "En" => Some(c"English"),
+        "ja" | "JA" | "Ja" => Some(c"Japanese"),
+        "ko" | "KO" | "Ko" => Some(c"Korean"),
+        "yue" | "YUE" | "Yue" => Some(c"Cantonese"),
+        "fr" | "FR" | "Fr" => Some(c"French"),
+        "de" | "DE" | "De" => Some(c"German"),
+        "es" | "ES" | "Es" => Some(c"Spanish"),
+        other => match other.to_ascii_lowercase().as_str() {
+            "zh" => Some(c"Chinese"),
+            "en" => Some(c"English"),
+            "ja" => Some(c"Japanese"),
+            "ko" => Some(c"Korean"),
+            "yue" => Some(c"Cantonese"),
+            "fr" => Some(c"French"),
+            "de" => Some(c"German"),
+            "es" => Some(c"Spanish"),
+            _ => None,
+        },
     }
 }
 

@@ -1,5 +1,5 @@
-use rustfft::{num_complex::Complex, FftPlanner};
-use std::f32::consts::PI;
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
+use std::{f32::consts::PI, sync::Arc};
 
 pub const SAMPLE_RATE: f32 = 16_000.0;
 pub const NUM_MEL_BINS: usize = 80;
@@ -11,13 +11,17 @@ const LOW_FREQ: f32 = 20.0;
 const HIGH_FREQ: f32 = 8_000.0;
 
 pub struct KaldiFbankExtractor {
-    window: Vec<f32>,
+    window: [f32; FRAME_LEN],
     mel_filters: Vec<Vec<(usize, f32)>>,
+    fft: Arc<dyn Fft<f32>>,
+    fft_scratch_len: usize,
 }
 
 impl KaldiFbankExtractor {
     pub fn new() -> Self {
-        let window = hamming_window(FRAME_LEN);
+        let window_vec = hamming_window(FRAME_LEN);
+        let mut window = [0.0_f32; FRAME_LEN];
+        window.copy_from_slice(&window_vec);
         let mel_filters = build_mel_filterbank(
             SAMPLE_RATE,
             FFT_SIZE,
@@ -25,9 +29,14 @@ impl KaldiFbankExtractor {
             LOW_FREQ,
             HIGH_FREQ,
         );
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(FFT_SIZE);
+        let fft_scratch_len = fft.get_inplace_scratch_len();
         Self {
             window,
             mel_filters,
+            fft,
+            fft_scratch_len,
         }
     }
 
@@ -40,12 +49,12 @@ impl KaldiFbankExtractor {
         }
 
         let num_frames = (samples.len() - FRAME_LEN) / FRAME_SHIFT + 1;
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(FFT_SIZE);
 
         let scale = if scale_to_int16 { 32768.0_f32 } else { 1.0_f32 };
+        let inv_frame_len = 1.0_f32 / FRAME_LEN as f32;
         let mut frame_buf = [0.0_f32; FRAME_LEN];
-        let mut fft_buf = vec![Complex::new(0.0_f32, 0.0_f32); FFT_SIZE];
+        let mut fft_buf = [Complex::new(0.0_f32, 0.0_f32); FFT_SIZE];
+        let mut fft_scratch = vec![Complex::new(0.0_f32, 0.0_f32); self.fft_scratch_len];
         let mut power_spec = [0.0_f32; FFT_SIZE / 2 + 1];
         let mut features = Vec::with_capacity(num_frames);
 
@@ -60,7 +69,7 @@ impl KaldiFbankExtractor {
                 *dst = v;
                 mean += v;
             }
-            mean /= FRAME_LEN as f32;
+            mean *= inv_frame_len;
             for v in &mut frame_buf {
                 *v -= mean;
             }
@@ -75,14 +84,12 @@ impl KaldiFbankExtractor {
             for i in 0..FRAME_LEN {
                 fft_buf[i] = Complex::new(frame_buf[i] * self.window[i], 0.0);
             }
-            for item in fft_buf.iter_mut().skip(FRAME_LEN) {
-                *item = Complex::new(0.0, 0.0);
-            }
+            fft_buf[FRAME_LEN..].fill(Complex::new(0.0, 0.0));
 
-            fft.process(&mut fft_buf);
+            self.fft.process_with_scratch(&mut fft_buf, &mut fft_scratch);
 
-            for (i, c) in fft_buf.iter().take(FFT_SIZE / 2 + 1).enumerate() {
-                power_spec[i] = c.re * c.re + c.im * c.im;
+            for (dst, c) in power_spec.iter_mut().zip(fft_buf.iter()) {
+                *dst = c.re * c.re + c.im * c.im;
             }
 
             let mut mel_frame = [0.0_f32; NUM_MEL_BINS];

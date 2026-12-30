@@ -22,7 +22,7 @@ import { api } from "../../services/tauri";
 import { useAppStore } from "../../stores/appStore";
 import { PLAYBACK_RATES, type SubtitleOverlayMode } from "../../types";
 import { EASE_OUT_EXPO_TUPLE, TRANSITION_FAST } from "../../utils/motion";
-import { findActiveSegmentIndex, formatTime } from "../../utils/time";
+import { formatTime } from "../../utils/time";
 import { reflowSubtitleLines } from "../../utils/transcript";
 import { AnimatedSelect } from "../ui/AnimatedPrimitives";
 import {
@@ -64,13 +64,75 @@ function readInitialSubtitlePos(): { xPct: number; yPct: number } {
   return DEFAULT_SUBTITLE_POS;
 }
 
-export const VideoPlayer: React.FC<VideoPlayerProps> = ({
+const PLAYBACK_RATE_OPTIONS = PLAYBACK_RATES.map((rate) => ({
+  value: rate,
+  label: `${rate.toFixed(rate === 1 || rate === 2 ? 1 : 2)}x`,
+}));
+
+/**
+ * Isolated leaf scrubber that subscribes to high-frequency `currentTime` updates
+ * without forcing the 850-line VideoPlayer tree to re-render 4-15 times/sec.
+ */
+const VideoProgressBar: React.FC = React.memo(() => {
+  const currentTime = useAppStore((s) => s.currentTime);
+  const duration = useAppStore((s) => s.duration);
+  const abLoop = useAppStore((s) => s.abLoop);
+  const requestSeek = useAppStore((s) => s.requestSeek);
+
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const abLeftPct =
+    duration > 0 && abLoop.a !== null ? Math.min(100, (abLoop.a / duration) * 100) : null;
+  const abWidthPct =
+    duration > 0 && abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a
+      ? Math.min(100 - (abLeftPct ?? 0), ((abLoop.b - abLoop.a) / duration) * 100)
+      : null;
+
+  return (
+    <div className="mb-3 flex items-center gap-3">
+      <span className="w-12 text-right font-mono text-xs text-muted tabular-nums dark:text-white/65">
+        {formatTime(currentTime)}
+      </span>
+      <div
+        className="group relative flex h-4 flex-1 cursor-pointer items-center"
+        onClick={(e) => {
+          if (!duration) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          requestSeek(ratio * duration);
+        }}
+      >
+        <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-charcoal/15 transition-all duration-200 group-hover:h-2 dark:bg-charcoal">
+          {abLeftPct !== null && abWidthPct !== null && (
+            <div
+              className="absolute top-0 bottom-0 bg-honey/65"
+              style={{ left: `${abLeftPct}%`, width: `${abWidthPct}%` }}
+            />
+          )}
+          <div
+            className="h-full rounded-full bg-mint"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <div
+          className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 rounded-full border-2 border-white bg-mint opacity-0 shadow-md transition-all duration-150 group-hover:scale-105 group-hover:opacity-100 dark:border-black"
+          style={{ left: `${progressPct}%` }}
+        />
+      </div>
+      <span className="w-12 font-mono text-xs text-muted tabular-nums dark:text-white/65">
+        {formatTime(duration)}
+      </span>
+    </div>
+  );
+});
+
+export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
   onOpenFile,
   onOpenRecent,
 }) => {
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const subtitleOverlayRef = useRef<HTMLDivElement | null>(null);
   const pauseTimerRef = useRef<number | null>(null);
   const lastSavedPosRef = useRef<number>(0);
   const subtitleDragRef = useRef<{
@@ -79,6 +141,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     startClientY: number;
     startXPct: number;
     startYPct: number;
+    currentXPct: number;
+    currentYPct: number;
     stageWidth: number;
     stageHeight: number;
     halfWidthPct: number;
@@ -87,8 +151,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const media = useAppStore((s) => s.media);
   const recentVideos = useAppStore((s) => s.recentVideos);
-  const currentTime = useAppStore((s) => s.currentTime);
-  const duration = useAppStore((s) => s.duration);
+  const activeSegIdx = useAppStore((s) => s.activeSegmentIndex);
   const isPlaying = useAppStore((s) => s.isPlaying);
   const playbackRate = useAppStore((s) => s.playbackRate);
   const volume = useAppStore((s) => s.volume);
@@ -145,6 +208,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       startClientY: e.clientY,
       startXPct: subtitlePos.xPct,
       startYPct: subtitlePos.yPct,
+      currentXPct: subtitlePos.xPct,
+      currentYPct: subtitlePos.yPct,
       stageWidth: stageRect.width,
       stageHeight: stageRect.height,
       halfWidthPct: Math.min(0.44, pillRect.width / 2 / stageRect.width),
@@ -153,6 +218,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setIsDraggingSubtitle(true);
   };
 
+  // Ref-driven drag: update DOM style directly at 60-144fps with ZERO React re-renders
   const handleSubtitlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = subtitleDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
@@ -170,19 +236,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const nextY =
       minY <= maxY ? Math.max(minY, Math.min(maxY, drag.startYPct + dyPct)) : 0.89;
 
-    setSubtitlePos({ xPct: nextX, yPct: nextY });
+    drag.currentXPct = nextX;
+    drag.currentYPct = nextY;
+
+    const el = subtitleOverlayRef.current;
+    if (el) {
+      el.style.left = `${nextX * 100}%`;
+      el.style.top = `${nextY * 100}%`;
+    }
   };
 
   const handleSubtitlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = subtitleDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
+    const committed = { xPct: drag.currentXPct, yPct: drag.currentYPct };
     subtitleDragRef.current = null;
     setIsDraggingSubtitle(false);
-    setSubtitlePos((current) => {
-      persistSubtitlePos(current);
-      return current;
-    });
+    setSubtitlePos(committed);
+    persistSubtitlePos(committed);
   };
 
   const handleSubtitleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -191,11 +263,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     persistSubtitlePos(DEFAULT_SUBTITLE_POS);
   };
 
-  const activeSegIdx = useMemo(
-    () => findActiveSegmentIndex(segments, currentTime),
-    [segments, currentTime]
-  );
   const activeSegment = activeSegIdx >= 0 ? segments[activeSegIdx] : null;
+  const activeOverlayLines = useMemo(
+    () =>
+      activeSegment && activeSegment.text.includes("\n")
+        ? reflowSubtitleLines(activeSegment.text)
+        : null,
+    [activeSegment]
+  );
+  const shadowingPauseOptions = useMemo(
+    () => [
+      { value: 0, label: t("player.pause0s") },
+      { value: 1, label: t("player.pause1s") },
+      { value: 2, label: t("player.pause2s") },
+      { value: 3, label: t("player.pause3s") },
+    ],
+    [t]
+  );
 
   const clearShadowPauseTimer = () => {
     if (pauseTimerRef.current !== null) {
@@ -258,10 +342,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const jumpToSentenceOffset = (offset: -1 | 0 | 1) => {
     if (segments.length === 0) return;
+    const now = useAppStore.getState().currentTime;
     let targetIdx = activeSegIdx;
     if (targetIdx < 0) {
       // Find first segment after currentTime
-      const nextIdx = segments.findIndex((s) => s.start >= currentTime);
+      const nextIdx = segments.findIndex((s) => s.start >= now);
       if (offset > 0) {
         targetIdx = nextIdx >= 0 ? nextIdx : segments.length - 1;
       } else {
@@ -290,12 +375,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (activeSegIdx >= 0) {
       setLoopSentenceIndex(activeSegIdx);
     } else if (segments.length > 0) {
-      const idx = segments.findIndex((s) => s.end >= currentTime);
+      const now = useAppStore.getState().currentTime;
+      const idx = segments.findIndex((s) => s.end >= now);
       setLoopSentenceIndex(idx >= 0 ? idx : 0);
     }
   };
 
-  // Global keyboard shortcuts for language learning
+  // Global keyboard shortcuts (registered ONCE via ref to avoid add/remove churn)
+  const keyHandlersRef = useRef({
+    hasMedia: false,
+    togglePlay,
+    jumpRelative,
+    jumpToSentenceOffset,
+    toggleSentenceLoop,
+  });
+  keyHandlersRef.current = {
+    hasMedia: Boolean(media),
+    togglePlay,
+    jumpRelative,
+    jumpToSentenceOffset,
+    toggleSentenceLoop,
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -308,42 +409,43 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ) {
         return;
       }
-      if (!media) return;
+      const handlers = keyHandlersRef.current;
+      if (!handlers.hasMedia) return;
 
       switch (e.code) {
         case "Space":
           e.preventDefault();
-          togglePlay();
+          handlers.togglePlay();
           break;
         case "ArrowLeft":
           e.preventDefault();
-          jumpRelative(-3);
+          handlers.jumpRelative(-3);
           break;
         case "ArrowRight":
           e.preventDefault();
-          jumpRelative(3);
+          handlers.jumpRelative(3);
           break;
         case "ArrowUp":
           e.preventDefault();
-          jumpToSentenceOffset(-1);
+          handlers.jumpToSentenceOffset(-1);
           break;
         case "ArrowDown":
           e.preventDefault();
-          jumpToSentenceOffset(1);
+          handlers.jumpToSentenceOffset(1);
           break;
         case "KeyR":
           e.preventDefault();
-          jumpToSentenceOffset(0);
+          handlers.jumpToSentenceOffset(0);
           break;
         case "KeyL":
           e.preventDefault();
-          toggleSentenceLoop();
+          handlers.toggleSentenceLoop();
           break;
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   const handleTimeUpdate = () => {
     const v = videoRef.current;
@@ -401,13 +503,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleAbButton = () => {
+    const now = useAppStore.getState().currentTime;
     if (abLoop.a === null) {
-      setAbLoop({ a: currentTime, b: null });
+      setAbLoop({ a: now, b: null });
     } else if (abLoop.b === null) {
-      if (currentTime > abLoop.a + 0.2) {
-        setAbLoop({ a: abLoop.a, b: currentTime });
+      if (now > abLoop.a + 0.2) {
+        setAbLoop({ a: abLoop.a, b: now });
       } else {
-        setAbLoop({ a: currentTime, b: null });
+        setAbLoop({ a: now, b: null });
       }
     } else {
       setAbLoop({ a: null, b: null });
@@ -513,14 +616,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     );
   }
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
-  const abLeftPct =
-    duration > 0 && abLoop.a !== null ? Math.min(100, (abLoop.a / duration) * 100) : null;
-  const abWidthPct =
-    duration > 0 && abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a
-      ? Math.min(100 - (abLeftPct ?? 0), ((abLoop.b - abLoop.a) / duration) * 100)
-      : null;
-
   return (
     <div className="flex h-full flex-col bg-white dark:bg-black">
       {!media.is_browser_friendly && (
@@ -576,6 +671,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         {/* Draggable Liquid Glass Subtitle Overlay */}
         {activeSegment && subtitleOverlayMode !== "hide" && (
           <div
+            ref={subtitleOverlayRef}
             style={{
               left: `${subtitlePos.xPct * 100}%`,
               top: `${subtitlePos.yPct * 100}%`,
@@ -631,8 +727,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       rubyTokens={furiganaMap[activeSegment.segment_index]}
                       variant="overlay"
                     />
-                  ) : activeSegment.text.includes("\n") ? (
-                    reflowSubtitleLines(activeSegment.text).map((line, lineIdx) => (
+                  ) : activeOverlayLines ? (
+                    activeOverlayLines.map((line, lineIdx) => (
                       <div
                         key={lineIdx}
                         className={
@@ -656,41 +752,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* Liquid Glass Control Deck */}
       <div className="liquid-glass-header border-t border-charcoal/12 px-4 py-3 dark:border-muted/30">
-        {/* Progress bar */}
-        <div className="mb-3 flex items-center gap-3">
-          <span className="w-12 text-right font-mono text-xs text-muted tabular-nums dark:text-white/65">
-            {formatTime(currentTime)}
-          </span>
-          <div
-            className="group relative flex h-4 flex-1 cursor-pointer items-center"
-            onClick={(e) => {
-              if (!duration) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              requestSeek(ratio * duration);
-            }}
-          >
-            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-charcoal/15 transition-all duration-200 group-hover:h-2 dark:bg-charcoal">
-              {abLeftPct !== null && abWidthPct !== null && (
-                <div
-                  className="absolute top-0 bottom-0 bg-honey/65"
-                  style={{ left: `${abLeftPct}%`, width: `${abWidthPct}%` }}
-                />
-              )}
-              <div
-                className="h-full rounded-full bg-mint"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-            <div
-              className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 rounded-full border-2 border-white bg-mint opacity-0 shadow-md transition-all duration-150 group-hover:scale-105 group-hover:opacity-100 dark:border-black"
-              style={{ left: `${progressPct}%` }}
-            />
-          </div>
-          <span className="w-12 font-mono text-xs text-muted tabular-nums dark:text-white/65">
-            {formatTime(duration)}
-          </span>
-        </div>
+        {/* Isolated high-frequency progress scrubber */}
+        <VideoProgressBar />
 
         {/* Main transport + learning controls */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -754,12 +817,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 ariaLabel={t("player.pauseSelectTitle")}
                 menuMinWidth={112}
                 triggerClassName="py-1"
-                options={[
-                  { value: 0, label: t("player.pause0s") },
-                  { value: 1, label: t("player.pause1s") },
-                  { value: 2, label: t("player.pause2s") },
-                  { value: 3, label: t("player.pause3s") },
-                ]}
+                options={shadowingPauseOptions}
               />
             )}
 
@@ -812,10 +870,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               ariaLabel={t("player.playbackSpeedTitle")}
               menuMinWidth={92}
               triggerClassName="font-mono"
-              options={PLAYBACK_RATES.map((rate) => ({
-                value: rate,
-                label: `${rate.toFixed(rate === 1 || rate === 2 ? 1 : 2)}x`,
-              }))}
+              options={PLAYBACK_RATE_OPTIONS}
             />
 
             {/* Volume */}
@@ -849,4 +904,4 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       </div>
     </div>
   );
-};
+});

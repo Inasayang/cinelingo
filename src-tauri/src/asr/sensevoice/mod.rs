@@ -9,7 +9,7 @@ use ort::{
         builder::{AutoDevicePolicy, GraphOptimizationLevel},
         Session,
     },
-    value::Tensor,
+    value::TensorRef,
 };
 use std::{
     borrow::Cow,
@@ -267,55 +267,78 @@ impl AsrEngine for SenseVoiceEngine {
 
         let lang_val = self.resolve_language_id(language);
         let itn_val = self.meta.with_itn;
+        let x_len_arr = [num_frames as i32];
+        let lang_arr = [lang_val];
+        let itn_arr = [itn_val];
 
-        let run_once = |session: &mut Session, data: &[f32]| -> Result<(usize, usize, Vec<f32>)> {
-            let x = Tensor::from_array(([1usize, num_frames, feat_dim], data.to_vec()))
-                .map_err(|e| anyhow!("{e}"))?;
-            let x_len = Tensor::from_array(([1usize], vec![num_frames as i32]))
-                .map_err(|e| anyhow!("{e}"))?;
-            let lang_id =
-                Tensor::from_array(([1usize], vec![lang_val])).map_err(|e| anyhow!("{e}"))?;
-            let text_norm =
-                Tensor::from_array(([1usize], vec![itn_val])).map_err(|e| anyhow!("{e}"))?;
+        // Perform zero-copy input binding and in-place CTC greedy argmax directly over
+        // ORT's output buffer, avoiding a ~30 MB per-chunk logits Vec clone.
+        let run_once =
+            |session: &mut Session, data: &[f32]| -> Result<(usize, Vec<(usize, usize)>)> {
+                let x = TensorRef::from_array_view(([1usize, num_frames, feat_dim], data))
+                    .map_err(|e| anyhow!("{e}"))?;
+                let x_len = TensorRef::from_array_view(([1usize], x_len_arr.as_slice()))
+                    .map_err(|e| anyhow!("{e}"))?;
+                let lang_id = TensorRef::from_array_view(([1usize], lang_arr.as_slice()))
+                    .map_err(|e| anyhow!("{e}"))?;
+                let text_norm = TensorRef::from_array_view(([1usize], itn_arr.as_slice()))
+                    .map_err(|e| anyhow!("{e}"))?;
 
-            let outputs = session
-                .run(ort::inputs![
-                    "x" => x,
-                    "x_length" => x_len,
-                    "language" => lang_id,
-                    "text_norm" => text_norm,
-                ])
-                .map_err(|e| anyhow!("SenseVoice 推理失败: {e}"))?;
+                let outputs = session
+                    .run(ort::inputs![
+                        "x" => x,
+                        "x_length" => x_len,
+                        "language" => lang_id,
+                        "text_norm" => text_norm,
+                    ])
+                    .map_err(|e| anyhow!("SenseVoice 推理失败: {e}"))?;
 
-            let first_out = outputs
-                .values()
-                .next()
-                .ok_or_else(|| anyhow!("SenseVoice 模型未返回任何输出"))?;
-            let (shape, logits) = first_out
-                .try_extract_tensor::<f32>()
-                .map_err(|e| anyhow!("{e}"))?;
-            if shape.len() != 3 {
-                return Err(anyhow!("SenseVoice 输出维度异常: {:?}", shape));
-            }
-            let t_out = usize::try_from(shape[1])
-                .map_err(|_| anyhow!("SenseVoice 输出时间维度异常: {:?}", shape))?;
-            let vocab_size = usize::try_from(shape[2])
-                .map_err(|_| anyhow!("SenseVoice 输出词表维度异常: {:?}", shape))?;
-            if t_out == 0 || vocab_size == 0 {
-                return Err(anyhow!("SenseVoice 输出维度为空: {:?}", shape));
-            }
-            let required_len = t_out
-                .checked_mul(vocab_size)
-                .ok_or_else(|| anyhow!("SenseVoice 输出张量尺寸溢出: {:?}", shape))?;
-            if logits.len() < required_len {
-                return Err(anyhow!(
-                    "SenseVoice 输出数据长度不足: len={}, expected>={}",
-                    logits.len(),
-                    required_len
-                ));
-            }
-            Ok((t_out, vocab_size, logits[..required_len].to_vec()))
-        };
+                let first_out = outputs
+                    .values()
+                    .next()
+                    .ok_or_else(|| anyhow!("SenseVoice 模型未返回任何输出"))?;
+                let (shape, logits) = first_out
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| anyhow!("{e}"))?;
+                if shape.len() != 3 {
+                    return Err(anyhow!("SenseVoice 输出维度异常: {:?}", shape));
+                }
+                let t_out = usize::try_from(shape[1])
+                    .map_err(|_| anyhow!("SenseVoice 输出时间维度异常: {:?}", shape))?;
+                let vocab_size = usize::try_from(shape[2])
+                    .map_err(|_| anyhow!("SenseVoice 输出词表维度异常: {:?}", shape))?;
+                if t_out == 0 || vocab_size == 0 {
+                    return Err(anyhow!("SenseVoice 输出维度为空: {:?}", shape));
+                }
+                let required_len = t_out
+                    .checked_mul(vocab_size)
+                    .ok_or_else(|| anyhow!("SenseVoice 输出张量尺寸溢出: {:?}", shape))?;
+                if logits.len() < required_len {
+                    return Err(anyhow!(
+                        "SenseVoice 输出数据长度不足: len={}, expected>={}",
+                        logits.len(),
+                        required_len
+                    ));
+                }
+
+                let mut prev_id: usize = 0;
+                let mut decoded_ids: Vec<(usize, usize)> = Vec::with_capacity(t_out / 2);
+                for (t, row) in logits[..required_len].chunks_exact(vocab_size).enumerate() {
+                    let mut best_id = 0usize;
+                    let mut best_val = f32::NEG_INFINITY;
+                    for (v, &val) in row.iter().enumerate() {
+                        if val > best_val {
+                            best_val = val;
+                            best_id = v;
+                        }
+                    }
+                    if best_id != 0 && best_id != prev_id {
+                        decoded_ids.push((best_id, t));
+                    }
+                    prev_id = best_id;
+                }
+                Ok((t_out, decoded_ids))
+            };
 
         let first_try = {
             let session = self
@@ -324,7 +347,7 @@ impl AsrEngine for SenseVoiceEngine {
                 .ok_or_else(|| anyhow!("SenseVoice 会话未初始化"))?;
             run_once(session, &lfr_data)
         };
-        let (t_out, vocab_size, logits) = match first_try {
+        let (t_out, decoded_ids) = match first_try {
             Ok(out) => out,
             Err(err) if self.using_gpu => {
                 tracing::warn!(
@@ -340,27 +363,13 @@ impl AsrEngine for SenseVoiceEngine {
             Err(err) => return Err(err),
         };
 
-        // CTC greedy decode (blank = 0) with frame-level timestamp tracking
-        let mut prev_id: usize = 0;
-        let mut timed_tokens: Vec<(&str, usize)> = Vec::new();
-        for t in 0..t_out {
-            let row = &logits[t * vocab_size..(t + 1) * vocab_size];
-            let mut best_id = 0usize;
-            let mut best_val = f32::NEG_INFINITY;
-            for (v, &val) in row.iter().enumerate() {
-                if val > best_val {
-                    best_val = val;
-                    best_id = v;
+        let mut timed_tokens: Vec<(&str, usize)> = Vec::with_capacity(decoded_ids.len());
+        for (best_id, t) in decoded_ids {
+            if let Some(tok) = self.tokens.get(best_id) {
+                if !tok.is_empty() {
+                    timed_tokens.push((tok.as_str(), t));
                 }
             }
-            if best_id != 0 && best_id != prev_id {
-                if let Some(tok) = self.tokens.get(best_id) {
-                    if !tok.is_empty() {
-                        timed_tokens.push((tok.as_str(), t));
-                    }
-                }
-            }
-            prev_id = best_id;
         }
 
         let chunk_duration = samples_16k.len() as f64 / 16_000.0;

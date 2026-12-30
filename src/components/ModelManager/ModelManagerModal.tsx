@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Cpu,
@@ -61,10 +61,26 @@ const CATEGORY_META: {
   },
 ];
 
-export const ModelManagerModal: React.FC = () => {
-  const { locale, t } = useI18n();
+export const ModelManagerModal: React.FC = React.memo(() => {
   const show = useAppStore((s) => s.showModelModal);
+  const hasOverview = useAppStore((s) => s.modelsOverview !== null);
   const setShow = useAppStore((s) => s.setShowModelModal);
+  const handleClose = useCallback(() => setShow(false), [setShow]);
+
+  return (
+    <AnimatedModal
+      open={show && hasOverview}
+      onClose={handleClose}
+      maxWidthClass="max-w-3xl"
+      className="max-h-[88vh]"
+    >
+      <ModelManagerModalContent onClose={handleClose} />
+    </AnimatedModal>
+  );
+});
+
+const ModelManagerModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { locale, t } = useI18n();
   const overview = useAppStore((s) => s.modelsOverview);
   const setOverview = useAppStore((s) => s.setModelsOverview);
   const downloadProgress = useAppStore((s) => s.downloadProgress);
@@ -87,7 +103,6 @@ export const ModelManagerModal: React.FC = () => {
     return sections.filter((sec) => sec.key === activeCategory);
   }, [overview?.models, activeCategory, t]);
 
-  const isOpen = show && !!overview;
   const modelsList = overview?.models ?? [];
 
   const refreshModels = async () => {
@@ -359,15 +374,10 @@ export const ModelManagerModal: React.FC = () => {
     );
   };
 
+  if (!overview) return null;
+
   return (
-    <AnimatedModal
-      open={isOpen}
-      onClose={() => setShow(false)}
-      maxWidthClass="max-w-3xl"
-      className="max-h-[88vh]"
-    >
-      {overview && (
-        <>
+    <>
         {/* Header */}
         <div className="flex items-center justify-between border-b border-charcoal/12 px-5 py-4 dark:border-muted/30">
           <div>
@@ -382,7 +392,7 @@ export const ModelManagerModal: React.FC = () => {
             </p>
           </div>
           <button
-            onClick={() => setShow(false)}
+            onClick={onClose}
             className="rounded-lg p-1.5 text-muted transition hover:bg-charcoal/8 hover:text-black active:scale-95 dark:text-white/65 dark:hover:bg-white/10 dark:hover:text-white"
           >
             <X className="h-4 w-4" />
@@ -480,8 +490,6 @@ export const ModelManagerModal: React.FC = () => {
             </div>
           ))}
         </div>
-        </>
-      )}
-    </AnimatedModal>
+    </>
   );
 };

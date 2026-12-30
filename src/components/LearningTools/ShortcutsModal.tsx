@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback } from "react";
 import { motion } from "motion/react";
 import { Keyboard, X } from "lucide-react";
 import { useI18n } from "../../i18n";
@@ -6,10 +6,24 @@ import { useAppStore } from "../../stores/appStore";
 import { EASE_OUT_EXPO_TUPLE } from "../../utils/motion";
 import { AnimatedModal } from "../ui/AnimatedPrimitives";
 
-export const ShortcutsModal: React.FC = () => {
-  const { t } = useI18n();
+export const ShortcutsModal: React.FC = React.memo(() => {
   const show = useAppStore((s) => s.showShortcutsModal);
   const setShow = useAppStore((s) => s.setShowShortcutsModal);
+  const handleClose = useCallback(() => setShow(false), [setShow]);
+
+  return (
+    <AnimatedModal
+      open={show}
+      onClose={handleClose}
+      maxWidthClass="max-w-md"
+    >
+      <ShortcutsModalContent onClose={handleClose} />
+    </AnimatedModal>
+  );
+});
+
+const ShortcutsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { t } = useI18n();
 
   const shortcuts = [
     { id: "space", key: "Space", desc: t("shortcuts.space") },
@@ -25,11 +39,7 @@ export const ShortcutsModal: React.FC = () => {
   ];
 
   return (
-    <AnimatedModal
-      open={show}
-      onClose={() => setShow(false)}
-      maxWidthClass="max-w-md"
-    >
+    <>
       <div className="flex items-center justify-between border-b border-charcoal/12 px-5 py-3.5 dark:border-muted/30">
         <div className="flex items-center gap-2 text-sm font-semibold text-black dark:text-white">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-mint/20 text-charcoal ring-1 ring-mint/40 dark:bg-mint/15 dark:text-mint dark:ring-mint/30">
@@ -38,7 +48,7 @@ export const ShortcutsModal: React.FC = () => {
           {t("shortcuts.title")}
         </div>
         <button
-          onClick={() => setShow(false)}
+          onClick={onClose}
           className="rounded-lg p-1 text-muted transition hover:bg-charcoal/8 hover:text-black active:scale-95 dark:text-white/65 dark:hover:bg-white/10 dark:hover:text-white"
         >
           <X className="h-4 w-4" />
@@ -64,6 +74,6 @@ export const ShortcutsModal: React.FC = () => {
           </motion.div>
         ))}
       </div>
-    </AnimatedModal>
+    </>
   );
 };

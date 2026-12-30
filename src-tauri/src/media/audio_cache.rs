@@ -65,11 +65,18 @@ pub struct AudioCacheMigrationStats {
     pub moved_bytes: u64,
 }
 
+struct CachedPcmEntry {
+    file_hash: String,
+    wav_path: String,
+    samples: Arc<Vec<f32>>,
+}
+
 pub struct AudioCacheManager {
     default_dir: PathBuf,
     cache_dir: RwLock<PathBuf>,
     db: Arc<Database>,
     active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    hot_pcm: Arc<Mutex<Option<CachedPcmEntry>>>,
 }
 
 impl AudioCacheManager {
@@ -97,6 +104,7 @@ impl AudioCacheManager {
             cache_dir: RwLock::new(active_dir),
             db,
             active_cancel: Arc::new(Mutex::new(None)),
+            hot_pcm: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -325,7 +333,7 @@ impl AudioCacheManager {
     pub fn load_samples_16k(&self, wav_path: &Path) -> Result<Vec<f32>> {
         let file = File::open(wav_path)
             .with_context(|| format!("无法打开缓存 WAV 文件: {}", wav_path.display()))?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::with_capacity(256 * 1024, file);
 
         let mut riff_header = [0u8; 12];
         reader
@@ -408,18 +416,19 @@ impl AudioCacheManager {
                 let byte_len = (chunk_size as usize) & !1;
                 let num_samples = byte_len / 2;
                 let mut samples = Vec::with_capacity(num_samples);
-                let mut buf = vec![0u8; 64 * 1024];
+                let mut buf = vec![0u8; 256 * 1024];
                 let mut remaining = byte_len;
+                const INV_I16_SCALE: f32 = 1.0_f32 / 32768.0_f32;
 
                 while remaining > 0 {
                     let to_read = remaining.min(buf.len());
                     reader
                         .read_exact(&mut buf[..to_read])
                         .with_context(|| format!("读取 WAV PCM 数据失败: {}", wav_path.display()))?;
-                    for pair in buf[..to_read].chunks_exact(2) {
+                    samples.extend(buf[..to_read].chunks_exact(2).map(|pair| {
                         let sample = i16::from_le_bytes([pair[0], pair[1]]);
-                        samples.push(sample as f32 / 32768.0);
-                    }
+                        (sample as f32) * INV_I16_SCALE
+                    }));
                     remaining -= to_read;
                 }
 
@@ -441,19 +450,56 @@ impl AudioCacheManager {
         force_redecode: bool,
         cancel: &Arc<AtomicBool>,
         on_progress: &mut dyn FnMut(f64, Option<f64>),
-    ) -> Result<(Vec<f32>, DecodedAudioInfo, bool)> {
+    ) -> Result<(Arc<Vec<f32>>, DecodedAudioInfo, bool)> {
+        self.decode_and_save_streaming_sync(
+            db,
+            file_path,
+            file_hash,
+            force_redecode,
+            cancel,
+            on_progress,
+            &mut |_| Ok(()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_and_save_streaming_sync(
+        &self,
+        db: &Database,
+        file_path: &Path,
+        file_hash: &str,
+        force_redecode: bool,
+        cancel: &Arc<AtomicBool>,
+        on_progress: &mut dyn FnMut(f64, Option<f64>),
+        on_16k_chunk: &mut dyn FnMut(&[f32]) -> Result<()>,
+    ) -> Result<(Arc<Vec<f32>>, DecodedAudioInfo, bool)> {
         if !force_redecode {
             if let Some(info) = self.get_valid_cache(file_hash, db)? {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(anyhow!("任务已取消"));
                 }
-                let samples = self.load_samples_16k(Path::new(&info.wav_path))?;
+                if let Some(cached) = self.hot_pcm.lock().unwrap().as_ref().and_then(|entry| {
+                    if entry.file_hash == file_hash && entry.wav_path == info.wav_path {
+                        Some(Arc::clone(&entry.samples))
+                    } else {
+                        None
+                    }
+                }) {
+                    return Ok((cached, info, true));
+                }
+                let samples = Arc::new(self.load_samples_16k(Path::new(&info.wav_path))?);
+                *self.hot_pcm.lock().unwrap() = Some(CachedPcmEntry {
+                    file_hash: file_hash.to_string(),
+                    wav_path: info.wav_path.clone(),
+                    samples: Arc::clone(&samples),
+                });
                 return Ok((samples, info, true));
             }
         }
 
         let decoder = SymphoniaAudioDecoder;
-        let decoded = decoder.decode_to_16k_mono(file_path, cancel, on_progress)?;
+        let decoded =
+            decoder.decode_to_16k_mono_streaming(file_path, cancel, on_progress, on_16k_chunk)?;
 
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("任务已取消"));
@@ -473,7 +519,14 @@ impl AudioCacheManager {
         };
         db.upsert_audio_cache(&info)?;
 
-        Ok((decoded.samples_16k, info, false))
+        let samples = Arc::new(decoded.samples_16k);
+        *self.hot_pcm.lock().unwrap() = Some(CachedPcmEntry {
+            file_hash: file_hash.to_string(),
+            wav_path: info.wav_path.clone(),
+            samples: Arc::clone(&samples),
+        });
+
+        Ok((samples, info, false))
     }
 
     pub fn start_decode(
@@ -493,6 +546,7 @@ impl AudioCacheManager {
         let cache_dir = self.cache_dir();
         let task_id_clone = task_id.clone();
         let active_cancel = Arc::clone(&self.active_cancel);
+        let hot_pcm = Arc::clone(&self.hot_pcm);
 
         tauri::async_runtime::spawn_blocking(move || {
             let _cleanup = DecodeCleanupGuard {
@@ -504,6 +558,7 @@ impl AudioCacheManager {
                 &app,
                 &db,
                 &cache_dir,
+                &hot_pcm,
                 &task_id_clone,
                 &file_path,
                 &file_hash,
@@ -568,6 +623,12 @@ impl AudioCacheManager {
             let _ = fs::remove_file(&part_path);
         }
 
+        if let Ok(mut hot) = self.hot_pcm.lock() {
+            if hot.as_ref().is_some_and(|e| e.file_hash == file_hash) {
+                *hot = None;
+            }
+        }
+
         db.delete_audio_cache(file_hash)?;
         Ok(())
     }
@@ -613,6 +674,7 @@ fn run_decode_task(
     app: &AppHandle,
     db: &Arc<Database>,
     cache_dir: &Path,
+    hot_pcm: &Arc<Mutex<Option<CachedPcmEntry>>>,
     task_id: &str,
     file_path: &str,
     file_hash: &str,
@@ -707,6 +769,14 @@ fn run_decode_task(
     };
     db.upsert_audio_cache(&info)?;
 
+    if let Ok(mut hot) = hot_pcm.lock() {
+        *hot = Some(CachedPcmEntry {
+            file_hash: file_hash.to_string(),
+            wav_path: info.wav_path.clone(),
+            samples: Arc::new(decoded.samples_16k),
+        });
+    }
+
     let _ = app.emit(
         "audio:decode-done",
         AudioDecodeDoneEvent {
@@ -743,25 +813,35 @@ pub fn write_pcm16_wav_atomic(path: &Path, samples_16k: &[f32]) -> Result<u64> {
     let write_res: Result<()> = (|| {
         let file = File::create(&part_path)
             .with_context(|| format!("创建临时 WAV 文件失败: {}", part_path.display()))?;
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::with_capacity(256 * 1024, file);
 
-        writer.write_all(b"RIFF")?;
-        writer.write_all(&riff_size.to_le_bytes())?;
-        writer.write_all(b"WAVE")?;
-        writer.write_all(b"fmt ")?;
-        writer.write_all(&16u32.to_le_bytes())?;
-        writer.write_all(&1u16.to_le_bytes())?; // PCM
-        writer.write_all(&num_channels.to_le_bytes())?;
-        writer.write_all(&sample_rate.to_le_bytes())?;
-        writer.write_all(&byte_rate.to_le_bytes())?;
-        writer.write_all(&block_align.to_le_bytes())?;
-        writer.write_all(&bits_per_sample.to_le_bytes())?;
-        writer.write_all(b"data")?;
-        writer.write_all(&data_bytes.to_le_bytes())?;
+        let mut header = [0u8; 44];
+        header[0..4].copy_from_slice(b"RIFF");
+        header[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        header[8..12].copy_from_slice(b"WAVE");
+        header[12..16].copy_from_slice(b"fmt ");
+        header[16..20].copy_from_slice(&16u32.to_le_bytes());
+        header[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
+        header[22..24].copy_from_slice(&num_channels.to_le_bytes());
+        header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
+        header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+        header[32..34].copy_from_slice(&block_align.to_le_bytes());
+        header[34..36].copy_from_slice(&bits_per_sample.to_le_bytes());
+        header[36..40].copy_from_slice(b"data");
+        header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+        writer.write_all(&header)?;
 
-        for &sample in samples_16k {
-            let quantized = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-            writer.write_all(&quantized.to_le_bytes())?;
+        const CHUNK_SAMPLES: usize = 65_536;
+        let mut byte_buf = vec![0u8; CHUNK_SAMPLES * 2];
+        for chunk in samples_16k.chunks(CHUNK_SAMPLES) {
+            let out_slice = &mut byte_buf[..chunk.len() * 2];
+            for (&sample, dst) in chunk.iter().zip(out_slice.chunks_exact_mut(2)) {
+                let quantized = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                let le = quantized.to_le_bytes();
+                dst[0] = le[0];
+                dst[1] = le[1];
+            }
+            writer.write_all(out_slice)?;
         }
 
         writer.flush()?;

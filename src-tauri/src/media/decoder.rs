@@ -13,7 +13,7 @@ use symphonia::core::{
     codecs::{DecoderOptions, CODEC_TYPE_NULL},
     errors::Error as SymphoniaError,
     formats::FormatOptions,
-    io::MediaSourceStream,
+    io::{MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
     probe::Hint,
 };
@@ -39,16 +39,25 @@ pub trait AudioDecoder: Send + Sync {
 
 pub struct SymphoniaAudioDecoder;
 
-impl AudioDecoder for SymphoniaAudioDecoder {
-    fn decode_to_16k_mono(
+impl SymphoniaAudioDecoder {
+    /// Decodes and streams 16kHz mono PCM blocks to `on_16k_chunk` as they are produced
+    /// (~2s batches), enabling downstream consumers (such as Silero VAD) to run in parallel
+    /// with decoding instead of waiting for EOF.
+    pub fn decode_to_16k_mono_streaming(
         &self,
         path: &Path,
         cancel: &Arc<AtomicBool>,
         on_progress: &mut dyn FnMut(f64, Option<f64>),
+        on_16k_chunk: &mut dyn FnMut(&[f32]) -> Result<()>,
     ) -> Result<DecodedAudio> {
         let file = File::open(path)
             .with_context(|| format!("无法打开本地媒体文件: {}", path.display()))?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mss = MediaSourceStream::new(
+            Box::new(file),
+            MediaSourceStreamOptions {
+                buffer_len: 256 * 1024,
+            },
+        );
 
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -98,15 +107,38 @@ impl AudioDecoder for SymphoniaAudioDecoder {
                 )
             })?;
 
-        let mut mono_raw: Vec<f32> = Vec::with_capacity(
-            estimated_total_sec
-                .map(|s| (s * source_sample_rate as f64) as usize)
-                .unwrap_or(source_sample_rate as usize * 60),
-        );
+        let expected_16k_len = estimated_total_sec
+            .map(|s| (s * TARGET_SAMPLE_RATE as f64).ceil() as usize + 1024)
+            .unwrap_or(TARGET_SAMPLE_RATE as usize * 60);
+        let mut samples_16k: Vec<f32> = Vec::with_capacity(expected_16k_len);
+
+        let mut streaming_resampler = if source_sample_rate != TARGET_SAMPLE_RATE {
+            let chunk_size = 4096usize;
+            let resampler = FftFixedInOut::<f32>::new(
+                source_sample_rate as usize,
+                TARGET_SAMPLE_RATE as usize,
+                chunk_size,
+                1,
+            )
+            .map_err(|e| {
+                anyhow!("初始化重采样器失败 ({source_sample_rate}Hz -> 16000Hz): {e}")
+            })?;
+            let max_in = resampler.input_frames_max();
+            Some((
+                resampler,
+                Vec::<f32>::with_capacity(max_in * 2),
+                vec![vec![0.0_f32; max_in]],
+            ))
+        } else {
+            None
+        };
 
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
         let mut decoded_frames: u64 = 0;
+        let mut total_src_mono_samples: usize = 0;
         let mut last_reported_sec: f64 = -1.0;
+        let mut streamed_cursor: usize = 0;
+        const STREAM_BATCH_SAMPLES: usize = 32_768; // ~2.05s at 16kHz
 
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -158,17 +190,42 @@ impl AudioDecoder for SymphoniaAudioDecoder {
             buf.copy_interleaved_ref(audio_buf);
             let samples = buf.samples();
 
-            if channels == 1 {
-                mono_raw.extend_from_slice(samples);
-            } else {
-                let inv_ch = 1.0_f32 / channels as f32;
-                for frame in samples.chunks_exact(channels) {
-                    let sum: f32 = frame.iter().copied().sum();
-                    mono_raw.push(sum * inv_ch);
+            if let Some((ref mut resampler, ref mut pending, ref mut input_buf)) =
+                streaming_resampler
+            {
+                let before = pending.len();
+                downmix_interleaved_to_mono(samples, channels, pending);
+                total_src_mono_samples += pending.len() - before;
+
+                let mut consumed = 0usize;
+                loop {
+                    let needed = resampler.input_frames_next();
+                    if pending.len() - consumed < needed {
+                        break;
+                    }
+                    input_buf[0].resize(needed, 0.0);
+                    input_buf[0].copy_from_slice(&pending[consumed..consumed + needed]);
+                    let out_chunks = resampler
+                        .process(input_buf, None)
+                        .map_err(|e| anyhow!("重采样过程失败: {e}"))?;
+                    samples_16k.extend_from_slice(&out_chunks[0]);
+                    consumed += needed;
                 }
+                if consumed > 0 {
+                    pending.drain(..consumed);
+                }
+            } else {
+                let before = samples_16k.len();
+                downmix_interleaved_to_mono(samples, channels, &mut samples_16k);
+                total_src_mono_samples += samples_16k.len() - before;
             }
 
             decoded_frames += frames as u64;
+            if samples_16k.len() - streamed_cursor >= STREAM_BATCH_SAMPLES {
+                on_16k_chunk(&samples_16k[streamed_cursor..])?;
+                streamed_cursor = samples_16k.len();
+            }
+
             let current_sec = decoded_frames as f64 / source_sample_rate as f64;
             if current_sec - last_reported_sec >= 0.5 {
                 last_reported_sec = current_sec;
@@ -176,15 +233,35 @@ impl AudioDecoder for SymphoniaAudioDecoder {
             }
         }
 
-        if mono_raw.is_empty() {
+        if total_src_mono_samples == 0 {
             return Err(anyhow!("解码完成但未提取到任何音频数据"));
         }
 
-        let samples_16k = if source_sample_rate == TARGET_SAMPLE_RATE {
-            mono_raw
-        } else {
-            resample_mono_to_16k(&mono_raw, source_sample_rate)?
-        };
+        if let Some((mut resampler, pending, mut input_buf)) = streaming_resampler {
+            if !pending.is_empty() {
+                let needed = resampler.input_frames_next();
+                input_buf[0].resize(needed, 0.0);
+                let copy_len = pending.len().min(needed);
+                input_buf[0][..copy_len].copy_from_slice(&pending[..copy_len]);
+                if copy_len < needed {
+                    input_buf[0][copy_len..needed].fill(0.0);
+                }
+                let out_chunks = resampler
+                    .process(&input_buf, None)
+                    .map_err(|e| anyhow!("重采样尾块失败: {e}"))?;
+                samples_16k.extend_from_slice(&out_chunks[0]);
+            }
+            let expected_len = ((total_src_mono_samples as f64) * (TARGET_SAMPLE_RATE as f64)
+                / (source_sample_rate as f64))
+                .ceil() as usize;
+            if samples_16k.len() > expected_len {
+                samples_16k.truncate(expected_len);
+            }
+        }
+
+        if streamed_cursor < samples_16k.len() {
+            on_16k_chunk(&samples_16k[streamed_cursor..])?;
+        }
 
         let duration_sec = samples_16k.len() as f64 / TARGET_SAMPLE_RATE as f64;
         on_progress(duration_sec, Some(duration_sec));
@@ -195,6 +272,36 @@ impl AudioDecoder for SymphoniaAudioDecoder {
             source_sample_rate,
             source_channels,
         })
+    }
+}
+
+impl AudioDecoder for SymphoniaAudioDecoder {
+    fn decode_to_16k_mono(
+        &self,
+        path: &Path,
+        cancel: &Arc<AtomicBool>,
+        on_progress: &mut dyn FnMut(f64, Option<f64>),
+    ) -> Result<DecodedAudio> {
+        self.decode_to_16k_mono_streaming(path, cancel, on_progress, &mut |_| Ok(()))
+    }
+}
+
+#[inline]
+fn downmix_interleaved_to_mono(samples: &[f32], channels: usize, out: &mut Vec<f32>) {
+    match channels {
+        1 => out.extend_from_slice(samples),
+        2 => {
+            out.reserve(samples.len() / 2);
+            out.extend(samples.chunks_exact(2).map(|pair| (pair[0] + pair[1]) * 0.5_f32));
+        }
+        _ => {
+            let inv_ch = 1.0_f32 / channels as f32;
+            out.reserve(samples.len() / channels);
+            out.extend(samples.chunks_exact(channels).map(|frame| {
+                let sum: f32 = frame.iter().copied().sum();
+                sum * inv_ch
+            }));
+        }
     }
 }
 

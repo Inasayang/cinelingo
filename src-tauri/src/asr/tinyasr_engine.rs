@@ -2,8 +2,8 @@ use super::{AsrEngine, TranscribeSegmentResult, WordTimestamp};
 use anyhow::{anyhow, Context, Result};
 use flate2::read::GzDecoder;
 use std::{
-    fs,
-    io::Read,
+    fs::{self, File},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -170,16 +170,26 @@ fn resolve_tinyasr_files(
 }
 
 fn read_maybe_gzipped(path: &Path) -> Result<Vec<u8>> {
-    let raw = fs::read(path)?;
-    if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-        let mut decoder = GzDecoder::new(&raw[..]);
-        let mut out = Vec::with_capacity(raw.len().saturating_mul(2));
+    let mut file = File::open(path)?;
+    let file_len = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
+    let mut magic = [0u8; 2];
+    let n = file.read(&mut magic)?;
+    file.seek(SeekFrom::Start(0))?;
+
+    if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+        // Stream gzip decompression directly from buffered file I/O instead of holding
+        // both the compressed and decompressed model payloads in RAM simultaneously.
+        let reader = BufReader::with_capacity(256 * 1024, file);
+        let mut decoder = GzDecoder::new(reader);
+        let mut out = Vec::with_capacity(file_len.saturating_mul(2));
         decoder
             .read_to_end(&mut out)
             .with_context(|| format!("解压 gzip 文件失败: {}", path.display()))?;
         Ok(out)
     } else {
-        Ok(raw)
+        let mut out = Vec::with_capacity(file_len);
+        file.read_to_end(&mut out)?;
+        Ok(out)
     }
 }
 
@@ -188,7 +198,8 @@ fn build_segment_from_words(
     offset_sec: f64,
     lang: &str,
 ) -> Option<TranscribeSegmentResult> {
-    let mut text = String::new();
+    let est_bytes: usize = words.iter().map(|w| w.text.len() + 1).sum();
+    let mut text = String::with_capacity(est_bytes);
     let mut timestamps = Vec::with_capacity(words.len());
 
     for w in words {
@@ -207,8 +218,7 @@ fn build_segment_from_words(
         });
     }
 
-    let trimmed = text.trim().to_string();
-    if trimmed.is_empty() || timestamps.is_empty() {
+    if text.is_empty() || timestamps.is_empty() {
         return None;
     }
 
@@ -221,7 +231,7 @@ fn build_segment_from_words(
     Some(TranscribeSegmentResult {
         start,
         end,
-        text: trimmed,
+        text,
         language: if lang.is_empty() {
             None
         } else {

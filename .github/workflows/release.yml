@@ -263,12 +263,32 @@ jobs:
           }
           Write-Host "Successfully uploaded $($files.Count) installer(s) to Release #$releaseId."
 
-      - name: Upload installers as workflow artifact
+      - name: Locate installer files for artifact upload
+        id: installers
         if: always()
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($exe) {
+            "exe_path=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+          if ($msi) {
+            "msi_path=$($msi.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+
+      - name: Upload NSIS setup.exe artifact (direct, unzipped)
+        if: always() && steps.installers.outputs.exe_path != ''
         uses: actions/upload-artifact@v7
         with:
-          name: CineLingo-Windows-CUDA
+          path: ${{ steps.installers.outputs.exe_path }}
+          archive: false
           if-no-files-found: ignore
-          path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
+
+      - name: Upload MSI installer artifact (direct, unzipped)
+        if: always() && steps.installers.outputs.msi_path != ''
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.installers.outputs.msi_path }}
+          archive: false
+          if-no-files-found: ignore

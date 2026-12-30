@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { findActiveSegmentIndex, findNearestSegmentIndex } from "../utils/time";
 import type {
   AudioCacheDirInfo,
   CachedTranscriptMeta,
@@ -161,6 +162,8 @@ interface AppStoreState {
   embeddedSubtitleTracks: EmbeddedSubtitleTrack[];
   recentVideos: RecentVideo[];
   currentTime: number;
+  activeSegmentIndex: number;
+  nearestSegmentIndex: number;
   duration: number;
   isPlaying: boolean;
   playbackRate: number;
@@ -252,6 +255,7 @@ interface AppStoreState {
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
+  appendSegmentsBatch: (batch: TranscriptSegment[]) => void;
   patchSegment: (
     segmentIndex: number,
     patch: Partial<Pick<TranscriptSegment, "text" | "bookmarked" | "note">>
@@ -303,6 +307,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
   embeddedSubtitleTracks: [],
   recentVideos: [],
   currentTime: 0,
+  activeSegmentIndex: -1,
+  nearestSegmentIndex: -1,
   duration: 0,
   isPlaying: false,
   playbackRate: 1.0,
@@ -383,6 +389,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
       media,
       embeddedSubtitleTracks: [],
       currentTime: media?.last_position_sec ?? 0,
+      activeSegmentIndex: -1,
+      nearestSegmentIndex: -1,
       duration: 0,
       isPlaying: false,
       loopSentenceIndex: null,
@@ -410,17 +418,36 @@ export const useAppStore = create<AppStoreState>((set) => ({
     set({ embeddedSubtitleTracks }),
 
   setRecentVideos: (recentVideos) => set({ recentVideos }),
-  setCurrentTime: (currentTime) => set({ currentTime }),
+  setCurrentTime: (currentTime) =>
+    set((s) => {
+      if (s.currentTime === currentTime) return s;
+      const activeSegmentIndex = findActiveSegmentIndex(s.segments, currentTime);
+      const nearestSegmentIndex =
+        activeSegmentIndex >= 0
+          ? activeSegmentIndex
+          : findNearestSegmentIndex(s.segments, currentTime);
+      return { currentTime, activeSegmentIndex, nearestSegmentIndex };
+    }),
   setDuration: (duration) => set({ duration }),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
   setPlaybackRate: (playbackRate) => set({ playbackRate }),
   setVolume: (volume) => set({ volume }),
   setMuted: (muted) => set({ muted }),
   requestSeek: (time) =>
-    set((s) => ({
-      seekTarget: { time: Math.max(0, time), seq: (s.seekTarget?.seq ?? 0) + 1 },
-      currentTime: Math.max(0, time),
-    })),
+    set((s) => {
+      const clamped = Math.max(0, time);
+      const activeSegmentIndex = findActiveSegmentIndex(s.segments, clamped);
+      const nearestSegmentIndex =
+        activeSegmentIndex >= 0
+          ? activeSegmentIndex
+          : findNearestSegmentIndex(s.segments, clamped);
+      return {
+        seekTarget: { time: clamped, seq: (s.seekTarget?.seq ?? 0) + 1 },
+        currentTime: clamped,
+        activeSegmentIndex,
+        nearestSegmentIndex,
+      };
+    }),
 
   setLoopSentenceIndex: (loopSentenceIndex) => set({ loopSentenceIndex }),
   setShadowingPauseSec: (shadowingPauseSec) => set({ shadowingPauseSec }),
@@ -452,9 +479,36 @@ export const useAppStore = create<AppStoreState>((set) => ({
   setSelectedLanguage: (selectedLanguage) => set({ selectedLanguage }),
   setUseGpu: (useGpu) => set({ useGpu }),
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
-  setSegments: (segments) => set({ segments }),
+  setSegments: (segments) =>
+    set((s) => {
+      const activeSegmentIndex = findActiveSegmentIndex(segments, s.currentTime);
+      const nearestSegmentIndex =
+        activeSegmentIndex >= 0
+          ? activeSegmentIndex
+          : findNearestSegmentIndex(segments, s.currentTime);
+      return { segments, activeSegmentIndex, nearestSegmentIndex };
+    }),
   appendSegment: (segment) =>
-    set((s) => ({ segments: [...s.segments, segment] })),
+    set((s) => {
+      const segments = [...s.segments, segment];
+      const activeSegmentIndex = findActiveSegmentIndex(segments, s.currentTime);
+      const nearestSegmentIndex =
+        activeSegmentIndex >= 0
+          ? activeSegmentIndex
+          : findNearestSegmentIndex(segments, s.currentTime);
+      return { segments, activeSegmentIndex, nearestSegmentIndex };
+    }),
+  appendSegmentsBatch: (batch) =>
+    set((s) => {
+      if (batch.length === 0) return s;
+      const segments = s.segments.concat(batch);
+      const activeSegmentIndex = findActiveSegmentIndex(segments, s.currentTime);
+      const nearestSegmentIndex =
+        activeSegmentIndex >= 0
+          ? activeSegmentIndex
+          : findNearestSegmentIndex(segments, s.currentTime);
+      return { segments, activeSegmentIndex, nearestSegmentIndex };
+    }),
   patchSegment: (segmentIndex, patch) =>
     set((s) => ({
       segments: s.segments.map((seg) =>
@@ -523,6 +577,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
     set({
       activeTaskId: taskId,
       segments: [],
+      activeSegmentIndex: -1,
+      nearestSegmentIndex: -1,
       furiganaMap: {},
       asrStage: "starting",
       asrMessage: "正在初始化识别任务...",
@@ -585,22 +641,33 @@ export const useAppStore = create<AppStoreState>((set) => ({
   bumpCacheRefreshToken: () =>
     set((s) => ({ cacheRefreshToken: s.cacheRefreshToken + 1 })),
   applyCachedTranscript: (segments, meta) =>
-    set({
-      segments,
-      furiganaMap: {},
-      activeCachedMeta: meta,
-      asrStage: "done",
-      asrMessage: "已从本地缓存加载",
-      asrProgress: 1,
-      fromCache: true,
-      asrError: null,
-      lastElapsedSec: null,
-      loopSentenceIndex: null,
-      isLoadingCache: false,
+    set((s) => {
+      const activeSegmentIndex = findActiveSegmentIndex(segments, s.currentTime);
+      const nearestSegmentIndex =
+        activeSegmentIndex >= 0
+          ? activeSegmentIndex
+          : findNearestSegmentIndex(segments, s.currentTime);
+      return {
+        segments,
+        activeSegmentIndex,
+        nearestSegmentIndex,
+        furiganaMap: {},
+        activeCachedMeta: meta,
+        asrStage: "done",
+        asrMessage: "已从本地缓存加载",
+        asrProgress: 1,
+        fromCache: true,
+        asrError: null,
+        lastElapsedSec: null,
+        loopSentenceIndex: null,
+        isLoadingCache: false,
+      };
     }),
   clearTranscriptForUncached: () =>
     set({
       segments: [],
+      activeSegmentIndex: -1,
+      nearestSegmentIndex: -1,
       furiganaMap: {},
       activeCachedMeta: null,
       asrStage: "idle",

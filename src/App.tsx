@@ -27,6 +27,7 @@ import {
 } from "./stores/appStore";
 import { TRANSITION_MODAL } from "./utils/motion";
 import { formatTime } from "./utils/time";
+import type { ModelDownloadProgressEvent, TranscriptSegment } from "./types";
 
 export const App: React.FC = () => {
   const { locale, t } = useI18n();
@@ -50,7 +51,7 @@ export const App: React.FC = () => {
   const setShowModelModal = useAppStore((s) => s.setShowModelModal);
   const setShowShortcutsModal = useAppStore((s) => s.setShowShortcutsModal);
   const setShowSettingsModal = useAppStore((s) => s.setShowSettingsModal);
-  const appendSegment = useAppStore((s) => s.appendSegment);
+  const appendSegmentsBatch = useAppStore((s) => s.appendSegmentsBatch);
   const updateAsrStatus = useAppStore((s) => s.updateAsrStatus);
   const completeAsrTask = useAppStore((s) => s.completeAsrTask);
   const failAsrTask = useAppStore((s) => s.failAsrTask);
@@ -64,6 +65,9 @@ export const App: React.FC = () => {
   const [recentOpen, setRecentOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const leftPaneRef = useRef<HTMLElement | null>(null);
+  const rightPaneRef = useRef<HTMLElement | null>(null);
+  const dragRatioRef = useRef<number>(55);
 
   const loadInitialData = useCallback(async () => {
     try {
@@ -155,23 +159,78 @@ export const App: React.FC = () => {
     applyFontToDom(fontFamily);
   }, [fontFamily]);
 
-  // Initial load + Tauri event subscriptions
+  const handleOpenFileClick = useCallback(() => {
+    void handleOpenFileDialog();
+  }, [handleOpenFileDialog]);
+
+  const handleOpenRecentClick = useCallback(
+    (filePath: string) => {
+      void openVideoPath(filePath);
+    },
+    [openVideoPath]
+  );
+
+  // Initial load + Tauri event subscriptions (with rAF batching for high-frequency streams)
   useEffect(() => {
     void loadInitialData();
 
+    let pendingTaskId: string | null = null;
+    let pendingSegments: TranscriptSegment[] = [];
+    let segmentRafId: number | null = null;
+
+    const flushPendingSegments = () => {
+      if (segmentRafId !== null) {
+        window.cancelAnimationFrame(segmentRafId);
+        segmentRafId = null;
+      }
+      if (pendingSegments.length === 0) return;
+      const batch = pendingSegments;
+      const batchTaskId = pendingTaskId;
+      pendingSegments = [];
+      if (batchTaskId && useAppStore.getState().activeTaskId === batchTaskId) {
+        appendSegmentsBatch(batch);
+      }
+    };
+
+    const pendingDownloads = new Map<string, ModelDownloadProgressEvent>();
+    let downloadRafId: number | null = null;
+
+    const flushPendingDownloads = () => {
+      if (downloadRafId !== null) {
+        window.cancelAnimationFrame(downloadRafId);
+        downloadRafId = null;
+      }
+      if (pendingDownloads.size === 0) return;
+      for (const ev of pendingDownloads.values()) {
+        updateDownloadProgress(ev);
+      }
+      pendingDownloads.clear();
+    };
+
     const unlisteners: Promise<() => void>[] = [
       events.onAsrStatus((ev) => {
+        if (ev.stage === "cancelled") {
+          pendingSegments = [];
+          pendingTaskId = null;
+        }
         updateAsrStatus(ev.task_id, ev.stage, ev.message, ev.progress);
         if (ev.stage === "cancelled") {
           bumpCacheRefreshToken();
         }
       }),
       events.onAsrSegment((ev) => {
-        if (useAppStore.getState().activeTaskId === ev.task_id) {
-          appendSegment(ev.segment);
+        if (useAppStore.getState().activeTaskId !== ev.task_id) return;
+        if (pendingTaskId !== ev.task_id) {
+          pendingSegments = [];
+          pendingTaskId = ev.task_id;
+        }
+        pendingSegments.push(ev.segment);
+        if (segmentRafId === null) {
+          segmentRafId = window.requestAnimationFrame(flushPendingSegments);
         }
       }),
       events.onAsrDone((ev) => {
+        flushPendingSegments();
         completeAsrTask(ev.task_id, ev.elapsed_sec, ev.from_cache);
         void api.getRecentVideos().then(setRecentVideos).catch(() => {});
         const currentHash = useAppStore.getState().media?.file_hash;
@@ -187,6 +246,8 @@ export const App: React.FC = () => {
         }
       }),
       events.onAsrError((ev) => {
+        pendingSegments = [];
+        pendingTaskId = null;
         failAsrTask(ev.task_id, ev.message);
       }),
       events.onAudioDecodeStatus((ev) => {
@@ -199,9 +260,17 @@ export const App: React.FC = () => {
         failDecodeTask(ev.task_id, ev.message);
       }),
       events.onModelDownloadProgress((ev) => {
-        updateDownloadProgress(ev);
-        if (ev.status === "done") {
-          void api.listModels().then(setModelsOverview).catch(() => {});
+        if (ev.status === "done" || ev.status === "cancelled" || ev.status === "error") {
+          pendingDownloads.delete(ev.model_id);
+          updateDownloadProgress(ev);
+          if (ev.status === "done") {
+            void api.listModels().then(setModelsOverview).catch(() => {});
+          }
+          return;
+        }
+        pendingDownloads.set(ev.model_id, ev);
+        if (downloadRafId === null) {
+          downloadRafId = window.requestAnimationFrame(flushPendingDownloads);
         }
       }),
     ];
@@ -224,11 +293,13 @@ export const App: React.FC = () => {
       .catch(() => () => {});
 
     return () => {
+      if (segmentRafId !== null) window.cancelAnimationFrame(segmentRafId);
+      if (downloadRafId !== null) window.cancelAnimationFrame(downloadRafId);
       unlisteners.forEach((p) => void p.then((fn) => fn()));
       void dragUnlisten.then((fn) => fn());
     };
   }, [
-    appendSegment,
+    appendSegmentsBatch,
     bumpCacheRefreshToken,
     completeAsrTask,
     completeDecodeTask,
@@ -244,17 +315,28 @@ export const App: React.FC = () => {
     updateDownloadProgress,
   ]);
 
-  // Split-pane drag handling
+  // Ref-driven split-pane drag: zero React re-renders during mousemove; commit once on mouseup
   useEffect(() => {
     if (!draggingSplit) return;
+    dragRatioRef.current = leftRatio;
     const onMove = (e: MouseEvent) => {
       const container = splitContainerRef.current;
       if (!container) return;
       const rect = container.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setLeftRatio(Math.max(30, Math.min(72, pct)));
+      if (rect.width <= 0) return;
+      const pct = Math.max(30, Math.min(72, ((e.clientX - rect.left) / rect.width) * 100));
+      dragRatioRef.current = pct;
+      if (leftPaneRef.current) {
+        leftPaneRef.current.style.width = `${pct}%`;
+      }
+      if (rightPaneRef.current) {
+        rightPaneRef.current.style.width = `${100 - pct}%`;
+      }
     };
-    const onUp = () => setDraggingSplit(false);
+    const onUp = () => {
+      setLeftRatio(dragRatioRef.current);
+      setDraggingSplit(false);
+    };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
@@ -408,12 +490,13 @@ export const App: React.FC = () => {
         className={`flex flex-1 overflow-hidden ${draggingSplit ? "select-none" : ""}`}
       >
         <section
+          ref={leftPaneRef}
           style={{ width: `${leftRatio}%` }}
           className={`h-full min-w-0 ${draggingSplit ? "pointer-events-none" : ""}`}
         >
           <VideoPlayer
-            onOpenFile={() => void handleOpenFileDialog()}
-            onOpenRecent={(p) => void openVideoPath(p)}
+            onOpenFile={handleOpenFileClick}
+            onOpenRecent={handleOpenRecentClick}
           />
         </section>
 
@@ -437,6 +520,7 @@ export const App: React.FC = () => {
         </div>
 
         <section
+          ref={rightPaneRef}
           style={{ width: `${100 - leftRatio}%` }}
           className={`h-full min-w-0 ${draggingSplit ? "pointer-events-none" : ""}`}
         >

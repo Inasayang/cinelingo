@@ -22,23 +22,37 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
+#[derive(Default)]
+struct MediaRegistry {
+    id_to_path: HashMap<String, PathBuf>,
+    path_to_id: HashMap<PathBuf, String>,
+}
+
 #[derive(Clone)]
 pub struct MediaServerState {
-    pub files: Arc<RwLock<HashMap<String, PathBuf>>>,
+    registry: Arc<RwLock<MediaRegistry>>,
     pub token: Arc<String>,
     pub port: u16,
 }
 
 impl MediaServerState {
     pub fn register_file(&self, path: PathBuf) -> String {
-        let mut guard = self.files.write().expect("media registry lock poisoned");
-        for (existing_id, existing_path) in guard.iter() {
-            if existing_path == &path {
-                return existing_id.clone();
-            }
+        if let Some(existing_id) = self
+            .registry
+            .read()
+            .expect("media registry lock poisoned")
+            .path_to_id
+            .get(&path)
+        {
+            return existing_id.clone();
+        }
+        let mut guard = self.registry.write().expect("media registry lock poisoned");
+        if let Some(existing_id) = guard.path_to_id.get(&path) {
+            return existing_id.clone();
         }
         let id = Uuid::new_v4().to_string();
-        guard.insert(id.clone(), path);
+        guard.path_to_id.insert(path.clone(), id.clone());
+        guard.id_to_path.insert(id.clone(), path);
         id
     }
 
@@ -59,7 +73,7 @@ pub async fn start_media_server() -> anyhow::Result<MediaServerState> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr: SocketAddr = listener.local_addr()?;
     let state = MediaServerState {
-        files: Arc::new(RwLock::new(HashMap::new())),
+        registry: Arc::new(RwLock::new(MediaRegistry::default())),
         token: Arc::new(Uuid::new_v4().to_string()),
         port: addr.port(),
     };
@@ -104,8 +118,8 @@ async fn serve_media(
     }
 
     let path = {
-        let guard = state.files.read().expect("media registry lock poisoned");
-        guard.get(&id).cloned()
+        let guard = state.registry.read().expect("media registry lock poisoned");
+        guard.id_to_path.get(&id).cloned()
     };
 
     let Some(path) = path else {
@@ -153,7 +167,7 @@ async fn serve_media(
                     Body::empty()
                 } else {
                     let limited = file.take(chunk_len);
-                    Body::from_stream(ReaderStream::with_capacity(limited, 64 * 1024))
+                    Body::from_stream(ReaderStream::with_capacity(limited, 256 * 1024))
                 };
 
                 Response::builder()
@@ -184,7 +198,7 @@ async fn serve_media(
         let body = if method == Method::HEAD {
             Body::empty()
         } else {
-            Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024))
+            Body::from_stream(ReaderStream::with_capacity(file, 256 * 1024))
         };
 
         Response::builder()

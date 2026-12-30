@@ -5,15 +5,27 @@ use ort::{
         builder::{AutoDevicePolicy, GraphOptimizationLevel},
         Session,
     },
-    value::Tensor,
+    value::{Tensor, TensorRef},
 };
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, OnceLock,
     },
 };
+
+struct CachedVadSession {
+    model_path: PathBuf,
+    is_v5: bool,
+    session: Session,
+}
+
+static VAD_SESSION_CACHE: OnceLock<Mutex<Option<CachedVadSession>>> = OnceLock::new();
+
+fn vad_session_cache() -> &'static Mutex<Option<CachedVadSession>> {
+    VAD_SESSION_CACHE.get_or_init(|| Mutex::new(None))
+}
 
 const SAMPLE_RATE: usize = 16_000;
 const WINDOW_SIZE: usize = 512; // 32ms at 16kHz
@@ -97,17 +109,361 @@ pub fn detect_speech_segments(
     Ok(segments)
 }
 
-fn run_silero_probs(
-    samples_16k: &[f32],
-    model_path: &Path,
-    cancel: &Arc<AtomicBool>,
-) -> Result<Vec<f32>> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(anyhow!("识别已取消"));
+enum StreamingBackend {
+    SileroV5 {
+        model_path: PathBuf,
+        state_data: Vec<f32>,
+        context: [f32; CONTEXT_SIZE_V5],
+        input_buf: [f32; CONTEXT_SIZE_V5 + WINDOW_SIZE],
+        sr_t: Tensor<i64>,
+    },
+    SileroV4 {
+        model_path: PathBuf,
+        h_data: Vec<f32>,
+        c_data: Vec<f32>,
+        input_buf: [f32; WINDOW_SIZE],
+        sr_t: Tensor<i64>,
+    },
+    EnergyOnly,
+}
+
+/// Incremental VAD processor that runs Silero VAD over 512-sample windows as 16kHz audio
+/// streams in from the decoder, producing window probabilities bit-for-bit identical to
+/// batch `detect_speech_segments` while overlapping VAD compute with audio decode & WAV I/O.
+pub struct StreamingVad {
+    backend: StreamingBackend,
+    pending: [f32; WINDOW_SIZE],
+    pending_len: usize,
+    probs: Vec<f32>,
+    windows_processed: usize,
+}
+
+impl StreamingVad {
+    pub fn new(silero_model_path: Option<&Path>) -> Self {
+        let backend = match silero_model_path.filter(|p| p.exists()) {
+            Some(path) => match ensure_vad_session_loaded(path) {
+                Ok(is_v5) => match Tensor::from_array(([1usize], vec![SAMPLE_RATE as i64])) {
+                    Ok(sr_t) => {
+                        if is_v5 {
+                            StreamingBackend::SileroV5 {
+                                model_path: path.to_path_buf(),
+                                state_data: vec![0.0_f32; 2 * 1 * 128],
+                                context: [0.0_f32; CONTEXT_SIZE_V5],
+                                input_buf: [0.0_f32; CONTEXT_SIZE_V5 + WINDOW_SIZE],
+                                sr_t,
+                            }
+                        } else {
+                            StreamingBackend::SileroV4 {
+                                model_path: path.to_path_buf(),
+                                h_data: vec![0.0_f32; 2 * 1 * 64],
+                                c_data: vec![0.0_f32; 2 * 1 * 64],
+                                input_buf: [0.0_f32; WINDOW_SIZE],
+                                sr_t,
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("Streaming Silero VAD tensor init failed ({err}), will fall back to energy VAD");
+                        StreamingBackend::EnergyOnly
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!("Streaming Silero VAD init failed ({err}), will fall back to energy VAD");
+                    StreamingBackend::EnergyOnly
+                }
+            },
+            None => StreamingBackend::EnergyOnly,
+        };
+
+        Self {
+            backend,
+            pending: [0.0_f32; WINDOW_SIZE],
+            pending_len: 0,
+            probs: Vec::with_capacity(2048),
+            windows_processed: 0,
+        }
     }
 
+    pub fn feed(&mut self, samples: &[f32], cancel: &Arc<AtomicBool>) -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("识别已取消"));
+        }
+        if samples.is_empty() || matches!(self.backend, StreamingBackend::EnergyOnly) {
+            return Ok(());
+        }
+
+        let res = self.feed_silero_inner(samples, cancel);
+        if let Err(err) = res {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(anyhow!("识别已取消"));
+            }
+            tracing::warn!("Streaming Silero VAD failed ({err}), falling back to energy VAD");
+            self.backend = StreamingBackend::EnergyOnly;
+            self.probs.clear();
+            self.pending_len = 0;
+        }
+        Ok(())
+    }
+
+    fn feed_silero_inner(&mut self, mut samples: &[f32], cancel: &Arc<AtomicBool>) -> Result<()> {
+        let model_path = match &self.backend {
+            StreamingBackend::SileroV5 { model_path, .. }
+            | StreamingBackend::SileroV4 { model_path, .. } => model_path.clone(),
+            StreamingBackend::EnergyOnly => return Ok(()),
+        };
+
+        let mut cache_guard = vad_session_cache()
+            .lock()
+            .map_err(|_| anyhow!("Silero VAD 会话锁异常"))?;
+        if cache_guard
+            .as_ref()
+            .is_none_or(|c| c.model_path != model_path)
+        {
+            drop(cache_guard);
+            let _ = ensure_vad_session_loaded(&model_path)?;
+            cache_guard = vad_session_cache()
+                .lock()
+                .map_err(|_| anyhow!("Silero VAD 会话锁异常"))?;
+        }
+        let session = &mut cache_guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Silero VAD 会话缓存为空"))?
+            .session;
+
+        // Complete any carried-over partial window first
+        if self.pending_len > 0 {
+            let need = WINDOW_SIZE - self.pending_len;
+            if samples.len() < need {
+                self.pending[self.pending_len..self.pending_len + samples.len()]
+                    .copy_from_slice(samples);
+                self.pending_len += samples.len();
+                return Ok(());
+            }
+            self.pending[self.pending_len..WINDOW_SIZE].copy_from_slice(&samples[..need]);
+            samples = &samples[need..];
+            self.pending_len = 0;
+            let window = self.pending;
+            self.process_one_window(session, &window)?;
+        }
+
+        for chunk in samples.chunks(WINDOW_SIZE) {
+            if (self.windows_processed & 0x3F) == 0 && cancel.load(Ordering::Relaxed) {
+                return Err(anyhow!("识别已取消"));
+            }
+            if chunk.len() == WINDOW_SIZE {
+                self.process_one_window(session, chunk)?;
+            } else {
+                self.pending[..chunk.len()].copy_from_slice(chunk);
+                self.pending_len = chunk.len();
+            }
+        }
+
+        Ok(())
+    }
+
+    fn process_one_window(&mut self, session: &mut Session, chunk: &[f32]) -> Result<()> {
+        let chunk_len = chunk.len().min(WINDOW_SIZE);
+        match &mut self.backend {
+            StreamingBackend::SileroV5 {
+                state_data,
+                context,
+                input_buf,
+                sr_t,
+                ..
+            } => {
+                input_buf[..CONTEXT_SIZE_V5].copy_from_slice(context);
+                input_buf[CONTEXT_SIZE_V5..CONTEXT_SIZE_V5 + chunk_len]
+                    .copy_from_slice(&chunk[..chunk_len]);
+                if chunk_len < WINDOW_SIZE {
+                    input_buf[CONTEXT_SIZE_V5 + chunk_len..].fill(0.0);
+                }
+                context.copy_from_slice(&input_buf[WINDOW_SIZE..WINDOW_SIZE + CONTEXT_SIZE_V5]);
+
+                let input_t = TensorRef::from_array_view((
+                    [1usize, CONTEXT_SIZE_V5 + WINDOW_SIZE],
+                    input_buf.as_slice(),
+                ))
+                .map_err(|e| anyhow!("{e}"))?;
+                let state_t =
+                    TensorRef::from_array_view(([2usize, 1, 128], state_data.as_slice()))
+                        .map_err(|e| anyhow!("{e}"))?;
+
+                let outputs = session
+                    .run(ort::inputs![
+                        "input" => input_t,
+                        "state" => state_t,
+                        "sr" => &*sr_t,
+                    ])
+                    .map_err(|e| anyhow!("{e}"))?;
+
+                let (_, prob_slice) = outputs
+                    .get("output")
+                    .ok_or_else(|| anyhow!("Silero VAD v5 输出缺少 'output' 张量"))?
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| anyhow!("{e}"))?;
+                self.probs.push(prob_slice.first().copied().unwrap_or(0.0));
+
+                let (_, next_state) = outputs
+                    .get("stateN")
+                    .ok_or_else(|| anyhow!("Silero VAD v5 输出缺少 'stateN' 张量"))?
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| anyhow!("{e}"))?;
+                if next_state.len() == state_data.len() {
+                    state_data.copy_from_slice(next_state);
+                } else {
+                    state_data.clear();
+                    state_data.extend_from_slice(next_state);
+                }
+            }
+            StreamingBackend::SileroV4 {
+                h_data,
+                c_data,
+                input_buf,
+                sr_t,
+                ..
+            } => {
+                input_buf[..chunk_len].copy_from_slice(&chunk[..chunk_len]);
+                if chunk_len < WINDOW_SIZE {
+                    input_buf[chunk_len..].fill(0.0);
+                }
+                let input_t =
+                    TensorRef::from_array_view(([1usize, WINDOW_SIZE], input_buf.as_slice()))
+                        .map_err(|e| anyhow!("{e}"))?;
+                let h_t = TensorRef::from_array_view(([2usize, 1, 64], h_data.as_slice()))
+                    .map_err(|e| anyhow!("{e}"))?;
+                let c_t = TensorRef::from_array_view(([2usize, 1, 64], c_data.as_slice()))
+                    .map_err(|e| anyhow!("{e}"))?;
+
+                let outputs = session
+                    .run(ort::inputs![
+                        "input" => input_t,
+                        "sr" => &*sr_t,
+                        "h" => h_t,
+                        "c" => c_t,
+                    ])
+                    .map_err(|e| anyhow!("{e}"))?;
+
+                let (_, prob_slice) = outputs
+                    .get("output")
+                    .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'output' 张量"))?
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| anyhow!("{e}"))?;
+                self.probs.push(prob_slice.first().copied().unwrap_or(0.0));
+
+                let (_, hn_slice) = outputs
+                    .get("hn")
+                    .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'hn' 张量"))?
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| anyhow!("{e}"))?;
+                if hn_slice.len() == h_data.len() {
+                    h_data.copy_from_slice(hn_slice);
+                } else {
+                    h_data.clear();
+                    h_data.extend_from_slice(hn_slice);
+                }
+
+                let (_, cn_slice) = outputs
+                    .get("cn")
+                    .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'cn' 张量"))?
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| anyhow!("{e}"))?;
+                if cn_slice.len() == c_data.len() {
+                    c_data.copy_from_slice(cn_slice);
+                } else {
+                    c_data.clear();
+                    c_data.extend_from_slice(cn_slice);
+                }
+            }
+            StreamingBackend::EnergyOnly => {}
+        }
+        self.windows_processed += 1;
+        Ok(())
+    }
+
+    pub fn finish(
+        mut self,
+        samples_16k: &[f32],
+        config: &VadConfig,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<SpeechSegment>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("识别已取消"));
+        }
+        if samples_16k.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Flush final partial window (< 512 samples) if Silero is active
+        if self.pending_len > 0 && !matches!(self.backend, StreamingBackend::EnergyOnly) {
+            let model_path = match &self.backend {
+                StreamingBackend::SileroV5 { model_path, .. }
+                | StreamingBackend::SileroV4 { model_path, .. } => Some(model_path.clone()),
+                StreamingBackend::EnergyOnly => None,
+            };
+            if let Some(model_path) = model_path {
+                let tail_res: Result<()> = (|| {
+                    let mut cache_guard = vad_session_cache()
+                        .lock()
+                        .map_err(|_| anyhow!("Silero VAD 会话锁异常"))?;
+                    if cache_guard
+                        .as_ref()
+                        .is_none_or(|c| c.model_path != model_path)
+                    {
+                        drop(cache_guard);
+                        let _ = ensure_vad_session_loaded(&model_path)?;
+                        cache_guard = vad_session_cache()
+                            .lock()
+                            .map_err(|_| anyhow!("Silero VAD 会话锁异常"))?;
+                    }
+                    let session = &mut cache_guard
+                        .as_mut()
+                        .ok_or_else(|| anyhow!("Silero VAD 会话缓存为空"))?
+                        .session;
+                    let tail = self.pending;
+                    let tail_len = self.pending_len;
+                    self.pending_len = 0;
+                    self.process_one_window(session, &tail[..tail_len])
+                })();
+                if let Err(err) = tail_res {
+                    tracing::warn!(
+                        "Streaming Silero VAD tail flush failed ({err}), falling back to energy VAD"
+                    );
+                    self.backend = StreamingBackend::EnergyOnly;
+                    self.probs.clear();
+                }
+            }
+        }
+
+        let raw_probs = if matches!(self.backend, StreamingBackend::EnergyOnly) {
+            run_energy_probs(samples_16k)
+        } else {
+            self.probs
+        };
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("识别已取消"));
+        }
+
+        let segments = probs_to_segments(&raw_probs, samples_16k, config);
+        if segments.is_empty() {
+            return Ok(split_fixed_chunks(samples_16k.len(), config.max_segment_sec));
+        }
+        Ok(segments)
+    }
+}
+
+fn ensure_vad_session_loaded(model_path: &Path) -> Result<bool> {
+    let mut cache_guard = vad_session_cache()
+        .lock()
+        .map_err(|_| anyhow!("Silero VAD 会话锁异常"))?;
+    if let Some(cached) = cache_guard.as_ref() {
+        if cached.model_path == model_path {
+            return Ok(cached.is_v5);
+        }
+    }
+    *cache_guard = None;
     let env = get_ort_env()?;
-    let mut session = Session::builder(env)
+    let session = Session::builder(env)
         .map_err(|e| anyhow!("{e}"))?
         .with_auto_device(AutoDevicePolicy::PreferCPU)
         .map_err(|e| anyhow!("{e}"))?
@@ -123,38 +479,101 @@ fn run_silero_probs(
         .map_err(|e| anyhow!("加载 Silero VAD 模型失败: {e}"))?;
 
     let is_v5 = session.inputs().iter().any(|inp| inp.name() == "state");
-    let num_windows = samples_16k.len() / WINDOW_SIZE;
-    let mut probs = Vec::with_capacity(num_windows + 1);
+    *cache_guard = Some(CachedVadSession {
+        model_path: model_path.to_path_buf(),
+        is_v5,
+        session,
+    });
+    Ok(is_v5)
+}
+
+fn run_silero_probs(
+    samples_16k: &[f32],
+    model_path: &Path,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<f32>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("识别已取消"));
+    }
+
+    let mut cache_guard = vad_session_cache()
+        .lock()
+        .map_err(|_| anyhow!("Silero VAD 会话锁异常"))?;
+
+    let needs_load = match cache_guard.as_ref() {
+        Some(cached) => cached.model_path != model_path,
+        None => true,
+    };
+
+    if needs_load {
+        *cache_guard = None;
+        let env = get_ort_env()?;
+        let session = Session::builder(env)
+            .map_err(|e| anyhow!("{e}"))?
+            .with_auto_device(AutoDevicePolicy::PreferCPU)
+            .map_err(|e| anyhow!("{e}"))?
+            .with_optimization_level(GraphOptimizationLevel::Level1)
+            .map_err(|e| anyhow!("{e}"))?
+            .with_disabled_optimizers("MatMulIntegerToFloatFusion")
+            .map_err(|e| anyhow!("{e}"))?
+            .with_intra_threads(2)
+            .map_err(|e| anyhow!("{e}"))?
+            .with_inter_threads(1)
+            .map_err(|e| anyhow!("{e}"))?
+            .commit_from_file(model_path)
+            .map_err(|e| anyhow!("加载 Silero VAD 模型失败: {e}"))?;
+
+        let is_v5 = session.inputs().iter().any(|inp| inp.name() == "state");
+        *cache_guard = Some(CachedVadSession {
+            model_path: model_path.to_path_buf(),
+            is_v5,
+            session,
+        });
+    }
+
+    let cached = cache_guard
+        .as_mut()
+        .ok_or_else(|| anyhow!("Silero VAD 会话缓存为空"))?;
+    let is_v5 = cached.is_v5;
+    let session = &mut cached.session;
+
+    let num_windows = samples_16k.len().div_ceil(WINDOW_SIZE);
+    let mut probs = Vec::with_capacity(num_windows);
+    let sr_t = Tensor::from_array(([1usize], vec![SAMPLE_RATE as i64]))
+        .map_err(|e| anyhow!("{e}"))?;
 
     if is_v5 {
         let mut state_data = vec![0.0_f32; 2 * 1 * 128];
-        let mut context = vec![0.0_f32; CONTEXT_SIZE_V5];
+        let mut context = [0.0_f32; CONTEXT_SIZE_V5];
+        let mut input_buf = [0.0_f32; CONTEXT_SIZE_V5 + WINDOW_SIZE];
 
-        for chunk in samples_16k.chunks(WINDOW_SIZE) {
-            if cancel.load(Ordering::Relaxed) {
+        for (win_idx, chunk) in samples_16k.chunks(WINDOW_SIZE).enumerate() {
+            if (win_idx & 0x3F) == 0 && cancel.load(Ordering::Relaxed) {
                 return Err(anyhow!("识别已取消"));
             }
 
-            let mut input_vec = Vec::with_capacity(CONTEXT_SIZE_V5 + WINDOW_SIZE);
-            input_vec.extend_from_slice(&context);
-            input_vec.extend_from_slice(chunk);
-            if chunk.len() < WINDOW_SIZE {
-                input_vec.resize(CONTEXT_SIZE_V5 + WINDOW_SIZE, 0.0);
+            input_buf[..CONTEXT_SIZE_V5].copy_from_slice(&context);
+            let chunk_len = chunk.len();
+            input_buf[CONTEXT_SIZE_V5..CONTEXT_SIZE_V5 + chunk_len].copy_from_slice(chunk);
+            if chunk_len < WINDOW_SIZE {
+                input_buf[CONTEXT_SIZE_V5 + chunk_len..].fill(0.0);
             }
-            context.copy_from_slice(&input_vec[WINDOW_SIZE..WINDOW_SIZE + CONTEXT_SIZE_V5]);
+            context.copy_from_slice(&input_buf[WINDOW_SIZE..WINDOW_SIZE + CONTEXT_SIZE_V5]);
 
-            let input_t = Tensor::from_array(([1usize, CONTEXT_SIZE_V5 + WINDOW_SIZE], input_vec))
-                .map_err(|e| anyhow!("{e}"))?;
-            let state_t = Tensor::from_array(([2usize, 1, 128], state_data.clone()))
-                .map_err(|e| anyhow!("{e}"))?;
-            let sr_t = Tensor::from_array(([1usize], vec![SAMPLE_RATE as i64]))
-                .map_err(|e| anyhow!("{e}"))?;
+            let input_t = TensorRef::from_array_view((
+                [1usize, CONTEXT_SIZE_V5 + WINDOW_SIZE],
+                input_buf.as_slice(),
+            ))
+            .map_err(|e| anyhow!("{e}"))?;
+            let state_t =
+                TensorRef::from_array_view(([2usize, 1, 128], state_data.as_slice()))
+                    .map_err(|e| anyhow!("{e}"))?;
 
             let outputs = session
                 .run(ort::inputs![
                     "input" => input_t,
                     "state" => state_t,
-                    "sr" => sr_t,
+                    "sr" => &sr_t,
                 ])
                 .map_err(|e| anyhow!("{e}"))?;
 
@@ -170,36 +589,40 @@ fn run_silero_probs(
                 .ok_or_else(|| anyhow!("Silero VAD v5 输出缺少 'stateN' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
-            state_data.clear();
-            state_data.extend_from_slice(next_state);
+            if next_state.len() == state_data.len() {
+                state_data.copy_from_slice(next_state);
+            } else {
+                state_data.clear();
+                state_data.extend_from_slice(next_state);
+            }
         }
     } else {
         // Silero VAD v4 (input, sr, h, c -> output, hn, cn)
         let mut h_data = vec![0.0_f32; 2 * 1 * 64];
         let mut c_data = vec![0.0_f32; 2 * 1 * 64];
+        let mut input_buf = [0.0_f32; WINDOW_SIZE];
 
-        for chunk in samples_16k.chunks(WINDOW_SIZE) {
-            if cancel.load(Ordering::Relaxed) {
+        for (win_idx, chunk) in samples_16k.chunks(WINDOW_SIZE).enumerate() {
+            if (win_idx & 0x3F) == 0 && cancel.load(Ordering::Relaxed) {
                 return Err(anyhow!("识别已取消"));
             }
 
-            let mut input_vec = chunk.to_vec();
-            if input_vec.len() < WINDOW_SIZE {
-                input_vec.resize(WINDOW_SIZE, 0.0);
+            let chunk_len = chunk.len();
+            input_buf[..chunk_len].copy_from_slice(chunk);
+            if chunk_len < WINDOW_SIZE {
+                input_buf[chunk_len..].fill(0.0);
             }
-            let input_t = Tensor::from_array(([1usize, WINDOW_SIZE], input_vec))
+            let input_t = TensorRef::from_array_view(([1usize, WINDOW_SIZE], input_buf.as_slice()))
                 .map_err(|e| anyhow!("{e}"))?;
-            let sr_t = Tensor::from_array(([1usize], vec![SAMPLE_RATE as i64]))
+            let h_t = TensorRef::from_array_view(([2usize, 1, 64], h_data.as_slice()))
                 .map_err(|e| anyhow!("{e}"))?;
-            let h_t = Tensor::from_array(([2usize, 1, 64], h_data.clone()))
-                .map_err(|e| anyhow!("{e}"))?;
-            let c_t = Tensor::from_array(([2usize, 1, 64], c_data.clone()))
+            let c_t = TensorRef::from_array_view(([2usize, 1, 64], c_data.as_slice()))
                 .map_err(|e| anyhow!("{e}"))?;
 
             let outputs = session
                 .run(ort::inputs![
                     "input" => input_t,
-                    "sr" => sr_t,
+                    "sr" => &sr_t,
                     "h" => h_t,
                     "c" => c_t,
                 ])
@@ -217,16 +640,24 @@ fn run_silero_probs(
                 .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'hn' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
-            h_data.clear();
-            h_data.extend_from_slice(hn_slice);
+            if hn_slice.len() == h_data.len() {
+                h_data.copy_from_slice(hn_slice);
+            } else {
+                h_data.clear();
+                h_data.extend_from_slice(hn_slice);
+            }
 
             let (_, cn_slice) = outputs
                 .get("cn")
                 .ok_or_else(|| anyhow!("Silero VAD v4 输出缺少 'cn' 张量"))?
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow!("{e}"))?;
-            c_data.clear();
-            c_data.extend_from_slice(cn_slice);
+            if cn_slice.len() == c_data.len() {
+                c_data.copy_from_slice(cn_slice);
+            } else {
+                c_data.clear();
+                c_data.extend_from_slice(cn_slice);
+            }
         }
     }
 
@@ -246,14 +677,15 @@ fn run_energy_probs(samples_16k: &[f32]) -> Vec<f32> {
         return rms_list;
     }
 
-    let mut sorted = rms_list.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let noise_floor = sorted[sorted.len() / 5].max(0.003);
+    let mut scratch = rms_list.clone();
+    let kth = scratch.len() / 5;
+    let (_, nth, _) = scratch.select_nth_unstable_by(kth, |a, b| a.total_cmp(b));
+    let noise_floor = (*nth).max(0.003);
     let speech_ref = (noise_floor * 3.5).max(0.015);
+    let inv_range = 1.0 / (speech_ref - noise_floor).max(1e-5);
 
     for rms in &mut rms_list {
-        let ratio = (*rms - noise_floor) / (speech_ref - noise_floor).max(1e-5);
-        *rms = ratio.clamp(0.0, 1.0);
+        *rms = ((*rms - noise_floor) * inv_range).clamp(0.0, 1.0);
     }
     rms_list
 }
@@ -453,5 +885,31 @@ mod tests {
         let samples = vec![0.1_f32; 16_000];
         let res = detect_speech_segments(&samples, None, &VadConfig::default(), &cancel);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_streaming_vad_matches_batch_energy_vad() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut samples = vec![0.001_f32; 16_000 * 6];
+        for s in &mut samples[16_000..16_000 * 3] {
+            *s = 0.25;
+        }
+        for s in &mut samples[16_000 * 4..16_000 * 5] {
+            *s = 0.30;
+        }
+        let cfg = VadConfig::default();
+        let batch = detect_speech_segments(&samples, None, &cfg, &cancel).unwrap();
+
+        let mut streaming = StreamingVad::new(None);
+        for chunk in samples.chunks(13_333) {
+            streaming.feed(chunk, &cancel).unwrap();
+        }
+        let streamed = streaming.finish(&samples, &cfg, &cancel).unwrap();
+
+        assert_eq!(batch.len(), streamed.len());
+        for (a, b) in batch.iter().zip(streamed.iter()) {
+            assert_eq!(a.start_sample, b.start_sample);
+            assert_eq!(a.end_sample, b.end_sample);
+        }
     }
 }

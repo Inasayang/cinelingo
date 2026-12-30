@@ -117,3 +117,23 @@ export function findActiveSegmentIndex(
   }
   return -1;
 }
+
+export function findNearestSegmentIndex(
+  segments: { start: number; end: number }[],
+  currentTime: number
+): number {
+  if (segments.length === 0) return -1;
+  let lo = 0;
+  let hi = segments.length - 1;
+  let candidate = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid].start <= currentTime + 0.05) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return candidate;
+}

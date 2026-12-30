@@ -44,7 +44,7 @@ function splitAlignedTokensIntoLines(
   return lines;
 }
 
-export const RubyText: React.FC<RubyTextProps> = ({
+export const RubyText: React.FC<RubyTextProps> = React.memo(({
   text,
   rubyTokens,
   words,
@@ -76,6 +76,14 @@ export const RubyText: React.FC<RubyTextProps> = ({
     return alignRubyWithWords(text, rubyTokens, words);
   }, [text, rubyTokens, words, hasValidWords]);
 
+  const splitLines = useMemo<AlignedRubyToken[][] | null>(() => {
+    if (!alignedTokens) return null;
+    const hasMultiline = alignedTokens.some(({ token }) =>
+      token.text.includes("\n")
+    );
+    return hasMultiline ? splitAlignedTokensIntoLines(alignedTokens) : null;
+  }, [alignedTokens]);
+
   const secondaryLineClass =
     variant === "overlay"
       ? "mt-0.5 text-sm font-normal text-white/80"
@@ -100,10 +108,6 @@ export const RubyText: React.FC<RubyTextProps> = ({
     );
   }
 
-  const hasMultilineTokens = alignedTokens.some(({ token }) =>
-    token.text.includes("\n")
-  );
-
   if (variant === "overlay") {
     const resolvedOverlayRtClass =
       rtClassName ??
@@ -121,14 +125,13 @@ export const RubyText: React.FC<RubyTextProps> = ({
         )
       );
 
-    if (!hasMultilineTokens) {
+    if (!splitLines) {
       return <>{renderOverlayTokens(alignedTokens)}</>;
     }
 
-    const lines = splitAlignedTokensIntoLines(alignedTokens);
     return (
       <>
-        {lines.map((lineTokens, lineIdx) => (
+        {splitLines.map((lineTokens, lineIdx) => (
           <div
             key={lineIdx}
             className={lineIdx > 0 ? secondaryLineClass : undefined}
@@ -178,14 +181,13 @@ export const RubyText: React.FC<RubyTextProps> = ({
       return <React.Fragment key={idx}>{content}</React.Fragment>;
     });
 
-  if (!hasMultilineTokens) {
+  if (!splitLines) {
     return <>{renderTranscriptTokens(alignedTokens)}</>;
   }
 
-  const lines = splitAlignedTokensIntoLines(alignedTokens);
   return (
     <>
-      {lines.map((lineTokens, lineIdx) => (
+      {splitLines.map((lineTokens, lineIdx) => (
         <div
           key={lineIdx}
           className={lineIdx > 0 ? secondaryLineClass : undefined}
@@ -195,4 +197,4 @@ export const RubyText: React.FC<RubyTextProps> = ({
       ))}
     </>
   );
-};
+});

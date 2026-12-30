@@ -252,11 +252,23 @@ fn annotate_span(
         return Vec::new();
     }
 
+    // Fast path: spans without any kanji never need furigana readings, so bypass
+    // Vibrato lattice construction completely.
+    if !text.chars().any(is_kanji) {
+        let char_len = text.chars().count();
+        return vec![RubyToken {
+            text: text.to_string(),
+            reading: None,
+            char_start: base_char_offset,
+            char_end: base_char_offset + char_len,
+        }];
+    }
+
     worker.reset_sentence(text);
     worker.tokenize();
 
     let text_chars: Vec<char> = text.chars().collect();
-    let mut tokens: Vec<RubyToken> = Vec::new();
+    let mut tokens: Vec<RubyToken> = Vec::with_capacity(text_chars.len().min(32));
     let mut cursor = 0usize;
 
     for token in worker.token_iter() {
@@ -272,15 +284,22 @@ fn annotate_span(
         }
 
         let surface = token.surface();
-        let feature = token.feature();
         let char_start = base_char_offset + range.start;
 
-        if let Some(katakana_reading) = extract_reading(feature, is_unidic) {
+        if !surface.chars().any(is_kanji) {
+            let char_len = range.end.saturating_sub(range.start);
+            tokens.push(RubyToken {
+                text: surface.to_string(),
+                reading: None,
+                char_start,
+                char_end: char_start + char_len,
+            });
+        } else if let Some(katakana_reading) = extract_reading(token.feature(), is_unidic) {
             let hiragana_reading = katakana_to_hiragana(&katakana_reading);
             let aligned = align_okurigana(surface, &hiragana_reading, char_start);
             tokens.extend(aligned);
         } else {
-            let char_len = surface.chars().count();
+            let char_len = range.end.saturating_sub(range.start);
             tokens.push(RubyToken {
                 text: surface.to_string(),
                 reading: None,

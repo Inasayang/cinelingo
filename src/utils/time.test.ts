@@ -3,6 +3,7 @@ import {
   emotionEmoji,
   eventBadge,
   findActiveSegmentIndex,
+  findNearestSegmentIndex,
   formatBytes,
   formatTime,
 } from "./time";
@@ -30,6 +31,19 @@ describe("time & formatting utilities", () => {
     expect(findActiveSegmentIndex(segs, 5.0)).toBe(1);
     expect(findActiveSegmentIndex(segs, 7.2)).toBe(-1);
     expect(findActiveSegmentIndex(segs, 9.8)).toBe(2);
+  });
+
+  it("finds nearest segment via binary search even during silent gaps", () => {
+    const segs = [
+      { start: 1.0, end: 3.0 },
+      { start: 4.0, end: 6.5 },
+      { start: 8.0, end: 10.0 },
+    ];
+    expect(findNearestSegmentIndex([], 1.0)).toBe(-1);
+    expect(findNearestSegmentIndex(segs, 0.2)).toBe(0);
+    expect(findNearestSegmentIndex(segs, 3.5)).toBe(0);
+    expect(findNearestSegmentIndex(segs, 7.2)).toBe(1);
+    expect(findNearestSegmentIndex(segs, 15.0)).toBe(2);
   });
 
   it("maps SenseVoice emotion & event tags", () => {
