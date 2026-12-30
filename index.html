@@ -15,6 +15,14 @@
           if (l === "en") document.documentElement.lang = "en";
           else if (l === "ja") document.documentElement.lang = "ja";
           else document.documentElement.lang = "zh-CN";
+          var f = localStorage.getItem("cinelingo_font_family");
+          if (f) {
+            var safe = f.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+            document.documentElement.style.setProperty(
+              "--app-font-family",
+              '"' + safe + '", "Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif'
+            );
+          }
         } catch (e) {}
       })();
     </script>

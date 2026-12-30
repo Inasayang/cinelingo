@@ -39,7 +39,7 @@ pub fn run() {
             let registry =
                 Arc::new(ModelRegistry::new(models_dir, sherpa_runtime_dir, Arc::clone(&db))?);
             let downloader = Arc::new(ModelDownloader::new());
-            let audio_cache = Arc::new(AudioCacheManager::new(audio_cache_dir)?);
+            let audio_cache = Arc::new(AudioCacheManager::new(audio_cache_dir, Arc::clone(&db))?);
             let saved_gpu_load_limit = db
                 .get_setting("asr_gpu_load_limit_percent")
                 .ok()
@@ -69,6 +69,12 @@ pub fn run() {
             commands::cancel_audio_decode,
             commands::get_decoded_audio_info,
             commands::delete_decoded_audio_cache,
+            commands::get_audio_cache_dir_info,
+            commands::set_audio_cache_dir,
+            commands::reset_audio_cache_dir,
+            commands::apply_audio_cache_dir,
+            commands::migrate_audio_cache_from_default,
+            commands::list_system_fonts,
             commands::start_transcription,
             commands::cancel_transcription,
             commands::pause_transcription,
@@ -83,6 +89,8 @@ pub fn run() {
             commands::list_models,
             commands::set_models_dir,
             commands::reset_models_dir,
+            commands::apply_models_dir,
+            commands::migrate_models_from_default,
             commands::download_model,
             commands::cancel_model_download,
             commands::delete_model,

@@ -9,6 +9,7 @@ export const en: Record<TranslationKey, string> = {
   "app.progress": "Progress {time}",
   "app.cachedSubtitles": "Cached Subtitles",
   "app.modelManager": "Models",
+  "app.settings": "Settings",
   "app.shortcuts": "Keyboard Shortcuts",
   "app.dragOverlay": "Drop to open local video",
   "app.splitResizeTitle": "Drag to resize panes",
@@ -255,6 +256,7 @@ export const en: Record<TranslationKey, string> = {
   "dialog.pickModelFileTitle": "Select Local Model File (.bin / .gguf / .onnx)",
   "dialog.pickModelFileFilter": "Model Files",
   "dialog.pickModelsDirTitle": "Select Models Directory",
+  "dialog.pickAudioCacheDirTitle": "Select Audio Cache Directory",
   "dialog.exportTitle": "Export as {format}",
   "dialog.exportSrt": "SRT Subtitles",
   "dialog.exportVtt": "WebVTT Subtitles",
@@ -275,4 +277,56 @@ export const en: Record<TranslationKey, string> = {
   "event.Cry": "😭 Crying",
   "event.Breath": "💨 Breath",
   "event.Cough": "😷 Cough",
+
+  // Settings modal
+  "settings.title": "Settings",
+  "settings.subtitle":
+    "Customize theme, language, display font, storage paths, and ASR performance",
+  "settings.sectionAppearance": "Appearance & Language",
+  "settings.themeLabel": "Theme",
+  "settings.themeDark": "Dark",
+  "settings.themeLight": "Light",
+  "settings.languageLabel": "Interface Language",
+  "settings.fontLabel": "Display Font",
+  "settings.fontDefault": "System Default",
+  "settings.fontSearchPlaceholder": "Search installed fonts...",
+  "settings.fontLoading": "Loading installed system fonts...",
+  "settings.fontLoadError": "Failed to load system fonts",
+  "settings.fontNoMatch": "No matching fonts found",
+  "settings.fontCount": "{count} installed fonts",
+  "settings.fontReset": "Reset Default",
+  "settings.fontPreviewLabel": "Font Preview",
+  "settings.fontPreviewSample":
+    "CineLingo Studio · The quick brown fox jumps over 123 · 中文字幕 / 日本語字幕",
+  "settings.sectionStorage": "Storage Paths",
+  "settings.modelsDirLabel": "Models Directory",
+  "settings.modelsDirHint":
+    "Newly downloaded models are saved here; changing it does not delete files in the old folder.",
+  "settings.audioCacheDirLabel": "Audio Cache Directory (audio-cache)",
+  "settings.audioCacheDirHint":
+    "Decoded 16 kHz WAV caches are saved here; existing cached entries remain valid.",
+  "settings.audioCacheDirDisabled":
+    "Wait for or cancel the active audio decode before changing directory",
+  "settings.pendingPathLabel": "Pending new path",
+  "settings.migrateExistingModels": "Migrate existing downloaded models to the new folder",
+  "settings.migrateExistingAudio":
+    "Migrate existing 16 kHz audio cache files & update database paths",
+  "settings.apply": "Apply",
+  "settings.applying": "Applying...",
+  "settings.migrating": "Migrating files...",
+  "settings.cancel": "Cancel",
+  "settings.legacyModelsHint":
+    "Existing model files were found in the default folder. Migrate them to the current folder?",
+  "settings.legacyAudioHint":
+    "Existing audio cache files were found in the default folder. Migrate them & update paths?",
+  "settings.migrateFromDefault": "Migrate from Default",
+  "settings.dirUpdated": "Directory updated.",
+  "settings.modelsMigrated": "Done: migrated {moved} model(s) ({size}){skipped}",
+  "settings.audioMigrated": "Done: migrated {moved} audio cache file(s) ({size}){skipped}",
+  "settings.migratedSkippedSuffix": ", skipped {count} existing",
+  "settings.migratedNone": "No old files needed migration; directory is up to date.",
+  "settings.sectionPerformance": "ASR Performance",
+  "settings.gpuLimitLabel": "GPU Load Limit",
+  "settings.gpuLimitHint":
+    "Controls average GPU usage and heat via inter-chunk duty-cycle throttling; applies live mid-run.",
 };

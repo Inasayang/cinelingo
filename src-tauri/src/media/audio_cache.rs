@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
     },
 };
 use tauri::{AppHandle, Emitter};
@@ -42,23 +42,276 @@ pub struct AudioDecodeErrorEvent {
     pub message: String,
 }
 
+struct DecodeCleanupGuard {
+    active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for DecodeCleanupGuard {
+    fn drop(&mut self) {
+        let mut slot = self.active_cancel.lock().unwrap();
+        if let Some(current) = slot.as_ref() {
+            if Arc::ptr_eq(current, &self.cancel) {
+                *slot = None;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AudioCacheMigrationStats {
+    pub moved_files: usize,
+    pub skipped_files: usize,
+    pub moved_bytes: u64,
+}
+
 pub struct AudioCacheManager {
-    cache_dir: PathBuf,
-    active_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    default_dir: PathBuf,
+    cache_dir: RwLock<PathBuf>,
+    db: Arc<Database>,
+    active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl AudioCacheManager {
-    pub fn new(cache_dir: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&cache_dir)
-            .with_context(|| format!("创建音频缓存目录失败: {}", cache_dir.display()))?;
+    pub fn new(default_dir: PathBuf, db: Arc<Database>) -> Result<Self> {
+        let configured_dir = db
+            .get_setting("audio_cache_dir")
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        let active_dir = match configured_dir {
+            Some(dir) if fs::create_dir_all(&dir).is_ok() => dir,
+            _ => {
+                fs::create_dir_all(&default_dir).with_context(|| {
+                    format!("创建音频缓存目录失败: {}", default_dir.display())
+                })?;
+                default_dir.clone()
+            }
+        };
+
         Ok(Self {
-            cache_dir,
-            active_cancel: Mutex::new(None),
+            default_dir,
+            cache_dir: RwLock::new(active_dir),
+            db,
+            active_cancel: Arc::new(Mutex::new(None)),
         })
     }
 
+    pub fn cache_dir(&self) -> PathBuf {
+        self.cache_dir
+            .read()
+            .expect("cache_dir lock poisoned")
+            .clone()
+    }
+
+    pub fn default_dir(&self) -> &Path {
+        &self.default_dir
+    }
+
+    pub fn is_custom_cache_dir(&self) -> bool {
+        self.cache_dir() != self.default_dir
+    }
+
+    pub fn has_default_dir_legacy_cache(&self) -> bool {
+        if !self.is_custom_cache_dir() || paths_equal(&self.cache_dir(), &self.default_dir) {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(&self.default_dir) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            let is_wav = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("wav"))
+                .unwrap_or(false);
+            is_wav
+                && path.is_file()
+                && fs::metadata(&path)
+                    .map(|m| m.len() > WAV_HEADER_SIZE)
+                    .unwrap_or(false)
+        })
+    }
+
+    pub fn has_active_decode(&self) -> bool {
+        self.active_cancel.lock().unwrap().is_some()
+    }
+
+    pub fn set_cache_dir(&self, new_dir: &Path) -> Result<PathBuf> {
+        self.set_cache_dir_with_migration(new_dir, false)
+            .map(|(path, _)| path)
+    }
+
+    pub fn set_cache_dir_with_migration(
+        &self,
+        new_dir: &Path,
+        migrate: bool,
+    ) -> Result<(PathBuf, AudioCacheMigrationStats)> {
+        let trimmed = new_dir.to_string_lossy().trim().to_string();
+        if trimmed.is_empty() {
+            return Err(anyhow!("音频缓存目录不能为空"));
+        }
+        let target = PathBuf::from(trimmed);
+        fs::create_dir_all(&target).map_err(|e| {
+            anyhow!(
+                "无法创建或访问所选目录 ({}): {e}",
+                target.display()
+            )
+        })?;
+
+        let probe = target.join(format!(".cinelingo_write_test_{}", Uuid::new_v4()));
+        fs::write(&probe, b"ok").map_err(|e| {
+            anyhow!(
+                "所选目录没有写入权限 ({}): {e}",
+                target.display()
+            )
+        })?;
+        let _ = fs::remove_file(&probe);
+
+        let old_dir = self.cache_dir();
+        let stats = if migrate && !paths_equal(&old_dir, &target) {
+            self.migrate_cache_between(&old_dir, &target)?
+        } else {
+            AudioCacheMigrationStats::default()
+        };
+
+        self.db
+            .set_setting("audio_cache_dir", &target.to_string_lossy())?;
+        *self.cache_dir.write().expect("cache_dir lock poisoned") = target.clone();
+        Ok((target, stats))
+    }
+
+    pub fn reset_cache_dir(&self) -> Result<PathBuf> {
+        self.reset_cache_dir_with_migration(false)
+            .map(|(path, _)| path)
+    }
+
+    pub fn reset_cache_dir_with_migration(
+        &self,
+        migrate: bool,
+    ) -> Result<(PathBuf, AudioCacheMigrationStats)> {
+        fs::create_dir_all(&self.default_dir).with_context(|| {
+            format!("创建音频缓存目录失败: {}", self.default_dir.display())
+        })?;
+        let old_dir = self.cache_dir();
+        let stats = if migrate && !paths_equal(&old_dir, &self.default_dir) {
+            self.migrate_cache_between(&old_dir, &self.default_dir)?
+        } else {
+            AudioCacheMigrationStats::default()
+        };
+        self.db.delete_setting("audio_cache_dir")?;
+        *self.cache_dir.write().expect("cache_dir lock poisoned") = self.default_dir.clone();
+        Ok((self.default_dir.clone(), stats))
+    }
+
+    pub fn migrate_from_default_dir(&self) -> Result<AudioCacheMigrationStats> {
+        if !self.is_custom_cache_dir() {
+            return Ok(AudioCacheMigrationStats::default());
+        }
+        let target = self.cache_dir();
+        self.migrate_cache_between(&self.default_dir, &target)
+    }
+
+    fn migrate_cache_between(
+        &self,
+        from_dir: &Path,
+        to_dir: &Path,
+    ) -> Result<AudioCacheMigrationStats> {
+        if !from_dir.is_dir() || paths_equal(from_dir, to_dir) {
+            return Ok(AudioCacheMigrationStats::default());
+        }
+        fs::create_dir_all(to_dir)
+            .with_context(|| format!("创建目标音频缓存目录失败: {}", to_dir.display()))?;
+
+        let mut stats = AudioCacheMigrationStats::default();
+        for entry in fs::read_dir(from_dir)
+            .with_context(|| format!("读取源音频缓存目录失败: {}", from_dir.display()))?
+        {
+            let entry = entry?;
+            let src_wav = entry.path();
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let is_wav = src_wav
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("wav"))
+                .unwrap_or(false);
+            if !is_wav {
+                continue;
+            }
+            let src_len = fs::metadata(&src_wav)?.len();
+            if src_len <= WAV_HEADER_SIZE {
+                continue;
+            }
+
+            let dst_wav = to_dir.join(entry.file_name());
+            let file_hash = src_wav.file_stem().and_then(|s| s.to_str());
+            let dst_exists_valid = dst_wav.is_file()
+                && fs::metadata(&dst_wav)
+                    .map(|m| m.len() > WAV_HEADER_SIZE)
+                    .unwrap_or(false);
+
+            if dst_exists_valid {
+                stats.skipped_files += 1;
+                if let Some(hash) = file_hash {
+                    self.db
+                        .update_audio_cache_path(hash, &dst_wav.to_string_lossy())?;
+                }
+            } else {
+                let part_path = part_path_for(&dst_wav);
+                let copied = match fs::copy(&src_wav, &part_path) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let _ = fs::remove_file(&part_path);
+                        return Err(anyhow!(
+                            "复制缓存音频文件失败 ({} -> {}): {e}",
+                            src_wav.display(),
+                            dst_wav.display()
+                        ));
+                    }
+                };
+                if copied != src_len {
+                    let _ = fs::remove_file(&part_path);
+                    return Err(anyhow!(
+                        "缓存音频文件复制完整性校验失败 ({}): 期望 {} 字节，实际 {} 字节",
+                        dst_wav.display(),
+                        src_len,
+                        copied
+                    ));
+                }
+                if dst_wav.exists() {
+                    let _ = fs::remove_file(&dst_wav);
+                }
+                if let Err(e) = fs::rename(&part_path, &dst_wav) {
+                    let _ = fs::remove_file(&part_path);
+                    return Err(anyhow!(
+                        "原子替换缓存音频文件失败 ({} -> {}): {e}",
+                        part_path.display(),
+                        dst_wav.display()
+                    ));
+                }
+                if let Some(hash) = file_hash {
+                    self.db
+                        .update_audio_cache_path(hash, &dst_wav.to_string_lossy())?;
+                }
+                fs::remove_file(&src_wav).with_context(|| {
+                    format!("清理源缓存音频文件失败: {}", src_wav.display())
+                })?;
+                stats.moved_files += 1;
+                stats.moved_bytes += copied;
+            }
+        }
+
+        Ok(stats)
+    }
+
     fn wav_path_for(&self, file_hash: &str) -> PathBuf {
-        self.cache_dir.join(format!("{file_hash}.wav"))
+        self.cache_dir().join(format!("{file_hash}.wav"))
     }
 
     pub fn get_valid_cache(
@@ -237,10 +490,16 @@ impl AudioCacheManager {
         let cancel = Arc::new(AtomicBool::new(false));
         *self.active_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
 
-        let cache_dir = self.cache_dir.clone();
+        let cache_dir = self.cache_dir();
         let task_id_clone = task_id.clone();
+        let active_cancel = Arc::clone(&self.active_cancel);
 
         tauri::async_runtime::spawn_blocking(move || {
+            let _cleanup = DecodeCleanupGuard {
+                active_cancel,
+                cancel: Arc::clone(&cancel),
+            };
+
             let result = run_decode_task(
                 &app,
                 &db,
@@ -311,6 +570,16 @@ impl AudioCacheManager {
 
         db.delete_audio_cache(file_hash)?;
         Ok(())
+    }
+}
+
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
     }
 }
 
@@ -531,7 +800,8 @@ mod tests {
     #[test]
     fn test_write_and_load_pcm16_wav_roundtrip() {
         let dir = temp_test_dir("cinelingo_wav_rt");
-        let manager = AudioCacheManager::new(dir.clone()).unwrap();
+        let db = Arc::new(Database::open(&dir.join("test.db")).unwrap());
+        let manager = AudioCacheManager::new(dir.join("cache"), Arc::clone(&db)).unwrap();
         let wav_path = dir.join("roundtrip.wav");
 
         let input: Vec<f32> = (0..1600)
@@ -564,13 +834,16 @@ mod tests {
         let loaded2 = manager.load_samples_16k(&wav_path).unwrap();
         assert_eq!(loaded2.len(), 32);
 
+        drop(manager);
+        drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_load_samples_16k_skips_non_data_chunks() {
         let dir = temp_test_dir("cinelingo_wav_junk");
-        let manager = AudioCacheManager::new(dir.clone()).unwrap();
+        let db = Arc::new(Database::open(&dir.join("test.db")).unwrap());
+        let manager = AudioCacheManager::new(dir.join("cache"), Arc::clone(&db)).unwrap();
         let wav_path = dir.join("with_junk.wav");
 
         let junk = b"abc"; // odd length (3 bytes + 1 pad byte)
@@ -608,6 +881,8 @@ mod tests {
         assert!((loaded[2] + 0.5).abs() < 1e-6);
         assert!((loaded[3] - (32767.0 / 32768.0)).abs() < 1e-6);
 
+        drop(manager);
+        drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -617,8 +892,8 @@ mod tests {
         let db_path = dir.join("test.db");
         let cache_dir = dir.join("audio_cache");
 
-        let db = Database::open(&db_path).unwrap();
-        let manager = AudioCacheManager::new(cache_dir.clone()).unwrap();
+        let db = Arc::new(Database::open(&db_path).unwrap());
+        let manager = AudioCacheManager::new(cache_dir.clone(), Arc::clone(&db)).unwrap();
 
         let hash = "deadbeef01";
         let wav_path = cache_dir.join(format!("{hash}.wav"));
@@ -656,7 +931,134 @@ mod tests {
         assert!(manager.get_valid_cache(hash, &db).unwrap().is_none());
         assert!(db.get_audio_cache(hash).unwrap().is_none());
 
+        drop(manager);
         drop(db);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_custom_audio_cache_dir_persistence_and_reset() {
+        let base_tmp = temp_test_dir("cinelingo_audio_cache_dir");
+        let db_path = base_tmp.join("test.db");
+        let default_dir = base_tmp.join("default_audio_cache");
+        let custom_dir = base_tmp.join("custom_audio_cache");
+
+        let db = Arc::new(Database::open(&db_path).unwrap());
+        let manager = AudioCacheManager::new(default_dir.clone(), Arc::clone(&db)).unwrap();
+        assert_eq!(manager.cache_dir(), default_dir);
+        assert_eq!(manager.default_dir(), default_dir.as_path());
+        assert!(!manager.is_custom_cache_dir());
+        assert!(!manager.has_active_decode());
+
+        // Reject empty path
+        assert!(manager.set_cache_dir(Path::new("   ")).is_err());
+
+        // Set custom cache dir
+        let set_res = manager.set_cache_dir(&custom_dir).unwrap();
+        assert_eq!(set_res, custom_dir);
+        assert_eq!(manager.cache_dir(), custom_dir);
+        assert!(manager.is_custom_cache_dir());
+        assert_eq!(
+            manager.wav_path_for("abc123"),
+            custom_dir.join("abc123.wav")
+        );
+
+        // Reload manager with same DB to verify persistence
+        let reloaded = AudioCacheManager::new(default_dir.clone(), Arc::clone(&db)).unwrap();
+        assert_eq!(reloaded.cache_dir(), custom_dir);
+        assert!(reloaded.is_custom_cache_dir());
+
+        // Reset back to default
+        let reset_res = reloaded.reset_cache_dir().unwrap();
+        assert_eq!(reset_res, default_dir);
+        assert_eq!(reloaded.cache_dir(), default_dir);
+        assert!(!reloaded.is_custom_cache_dir());
+
+        // Reload again to confirm reset persisted
+        let reloaded_after_reset =
+            AudioCacheManager::new(default_dir.clone(), Arc::clone(&db)).unwrap();
+        assert_eq!(reloaded_after_reset.cache_dir(), default_dir);
+        assert!(!reloaded_after_reset.is_custom_cache_dir());
+
+        drop(reloaded_after_reset);
+        drop(reloaded);
+        drop(manager);
+        drop(db);
+        let _ = fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn test_audio_cache_dir_migration_updates_sqlite_paths() {
+        let base_tmp = temp_test_dir("cinelingo_audio_cache_migrate");
+        let db_path = base_tmp.join("test.db");
+        let default_dir = base_tmp.join("default_audio_cache");
+        let custom_dir = base_tmp.join("custom_audio_cache");
+
+        let db = Arc::new(Database::open(&db_path).unwrap());
+        let manager = AudioCacheManager::new(default_dir.clone(), Arc::clone(&db)).unwrap();
+
+        let hash_a = "migrate_hash_a";
+        let wav_a_old = default_dir.join(format!("{hash_a}.wav"));
+        let size_a = write_pcm16_wav_atomic(&wav_a_old, &[0.1, -0.2, 0.3, -0.4]).unwrap();
+        db.upsert_audio_cache(&DecodedAudioInfo {
+            file_hash: hash_a.into(),
+            wav_path: wav_a_old.to_string_lossy().to_string(),
+            duration_sec: 4.0 / TARGET_SAMPLE_RATE as f64,
+            source_sample_rate: 48_000,
+            source_channels: 2,
+            file_size_bytes: size_a,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .unwrap();
+
+        // Migrate to custom_dir
+        let (new_dir, stats) = manager
+            .set_cache_dir_with_migration(&custom_dir, true)
+            .unwrap();
+        assert_eq!(new_dir, custom_dir);
+        assert_eq!(stats.moved_files, 1);
+        assert_eq!(stats.skipped_files, 0);
+        assert_eq!(stats.moved_bytes, size_a);
+
+        let wav_a_new = custom_dir.join(format!("{hash_a}.wav"));
+        assert!(wav_a_new.is_file());
+        assert!(!wav_a_old.exists());
+
+        let hit_a = manager.get_valid_cache(hash_a, &db).unwrap().unwrap();
+        assert_eq!(hit_a.wav_path, wav_a_new.to_string_lossy());
+        assert!(!manager.has_default_dir_legacy_cache());
+
+        // Simulate legacy cache file remaining in default_dir while custom_dir is active
+        let hash_b = "migrate_hash_b";
+        let wav_b_old = default_dir.join(format!("{hash_b}.wav"));
+        let size_b = write_pcm16_wav_atomic(&wav_b_old, &[0.5, -0.5, 0.25, -0.25]).unwrap();
+        db.upsert_audio_cache(&DecodedAudioInfo {
+            file_hash: hash_b.into(),
+            wav_path: wav_b_old.to_string_lossy().to_string(),
+            duration_sec: 4.0 / TARGET_SAMPLE_RATE as f64,
+            source_sample_rate: 44_100,
+            source_channels: 1,
+            file_size_bytes: size_b,
+            created_at: "2026-01-02T00:00:00Z".into(),
+        })
+        .unwrap();
+
+        assert!(manager.has_default_dir_legacy_cache());
+
+        let legacy_stats = manager.migrate_from_default_dir().unwrap();
+        assert_eq!(legacy_stats.moved_files, 1);
+        assert_eq!(legacy_stats.skipped_files, 0);
+        assert_eq!(legacy_stats.moved_bytes, size_b);
+        assert!(!manager.has_default_dir_legacy_cache());
+
+        let wav_b_new = custom_dir.join(format!("{hash_b}.wav"));
+        assert!(wav_b_new.is_file());
+        assert!(!wav_b_old.exists());
+        let hit_b = manager.get_valid_cache(hash_b, &db).unwrap().unwrap();
+        assert_eq!(hit_b.wav_path, wav_b_new.to_string_lossy());
+
+        drop(manager);
+        drop(db);
+        let _ = fs::remove_dir_all(&base_tmp);
     }
 }

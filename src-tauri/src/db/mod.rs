@@ -218,6 +218,15 @@ impl Database {
         Ok(())
     }
 
+    pub fn update_audio_cache_path(&self, file_hash: &str, new_wav_path: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE audio_cache SET wav_path = ?1 WHERE file_hash = ?2",
+            params![new_wav_path, file_hash],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_video_opened(&self, file_hash: &str, file_path: &str) -> Result<RecentVideo> {
         let now = chrono::Utc::now().to_rfc3339();
         let file_name = Path::new(file_path)

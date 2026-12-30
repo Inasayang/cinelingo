@@ -35,6 +35,24 @@ export interface DecodedAudioInfo {
   created_at: string;
 }
 
+export interface AudioCacheDirInfo {
+  cache_dir: string;
+  default_cache_dir: string;
+  is_custom_cache_dir: boolean;
+  has_default_legacy_cache: boolean;
+}
+
+export interface MigrationSummary {
+  moved_items: number;
+  skipped_items: number;
+  moved_bytes: number;
+}
+
+export interface AudioCacheDirApplyResult {
+  info: AudioCacheDirInfo;
+  migration: MigrationSummary;
+}
+
 export interface AudioDecodeStatusEvent {
   task_id: string;
   file_hash: string;
@@ -115,10 +133,16 @@ export interface ModelsOverview {
   models_dir: string;
   default_models_dir: string;
   is_custom_models_dir: boolean;
+  has_default_legacy_models: boolean;
   whisper_compiled: boolean;
   directml_enabled: boolean;
   whisper_gpu_enabled: boolean;
   models: ModelStatusDto[];
+}
+
+export interface ModelsDirApplyResult {
+  overview: ModelsOverview;
+  migration: MigrationSummary;
 }
 
 export interface TranscribeRequest {

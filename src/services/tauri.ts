@@ -6,6 +6,8 @@ import type {
   AsrErrorEvent,
   AsrSegmentEvent,
   AsrStatusEvent,
+  AudioCacheDirApplyResult,
+  AudioCacheDirInfo,
   AudioDecodeDoneEvent,
   AudioDecodeErrorEvent,
   AudioDecodeStatusEvent,
@@ -13,6 +15,7 @@ import type {
   DecodedAudioInfo,
   ExportFormat,
   ModelDownloadProgressEvent,
+  ModelsDirApplyResult,
   ModelsOverview,
   OpenedMedia,
   RecentVideo,
@@ -68,6 +71,19 @@ export async function pickModelsDirectory(
     directory: true,
     defaultPath,
     title: title ?? "选择模型安装目录",
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickAudioCacheDirectory(
+  defaultPath?: string,
+  title?: string
+): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: true,
+    defaultPath,
+    title: title ?? "选择音频缓存保存目录",
   });
   return typeof selected === "string" ? selected : null;
 }
@@ -131,6 +147,23 @@ export const api = {
   deleteDecodedAudioCache: (fileHash: string) =>
     invoke<void>("delete_decoded_audio_cache", { fileHash }),
 
+  getAudioCacheDirInfo: () =>
+    invoke<AudioCacheDirInfo>("get_audio_cache_dir_info"),
+
+  setAudioCacheDir: (dirPath: string) =>
+    invoke<AudioCacheDirInfo>("set_audio_cache_dir", { dirPath }),
+
+  resetAudioCacheDir: () =>
+    invoke<AudioCacheDirInfo>("reset_audio_cache_dir"),
+
+  applyAudioCacheDir: (dirPath: string | null, migrate: boolean) =>
+    invoke<AudioCacheDirApplyResult>("apply_audio_cache_dir", { dirPath, migrate }),
+
+  migrateAudioCacheFromDefault: () =>
+    invoke<AudioCacheDirApplyResult>("migrate_audio_cache_from_default"),
+
+  listSystemFonts: () => invoke<string[]>("list_system_fonts"),
+
   loadCachedTranscript: (fileHash: string, modelId: string, language: string) =>
     invoke<TranscriptSegment[] | null>("load_cached_transcript", {
       fileHash,
@@ -163,6 +196,12 @@ export const api = {
     invoke<ModelsOverview>("set_models_dir", { dirPath }),
 
   resetModelsDir: () => invoke<ModelsOverview>("reset_models_dir"),
+
+  applyModelsDir: (dirPath: string | null, migrate: boolean) =>
+    invoke<ModelsDirApplyResult>("apply_models_dir", { dirPath, migrate }),
+
+  migrateModelsFromDefault: () =>
+    invoke<ModelsDirApplyResult>("migrate_models_from_default"),
 
   downloadModel: (modelId: string) =>
     invoke<void>("download_model", { modelId }),

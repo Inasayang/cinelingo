@@ -6,23 +6,27 @@ import {
   FolderOpen,
   History,
   Keyboard,
-  Languages,
-  Moon,
-  Sun,
+  Settings,
 } from "lucide-react";
 import { ShortcutsModal } from "./components/LearningTools/ShortcutsModal";
 import { ModelManagerModal } from "./components/ModelManager/ModelManagerModal";
+import { SettingsModal } from "./components/Settings/SettingsModal";
 import { TranscriptPanel } from "./components/TranscriptPanel/TranscriptPanel";
 import { VideoPlayer } from "./components/VideoPlayer/VideoPlayer";
-import { UI_LOCALE_OPTIONS, useI18n, type UiLocale } from "./i18n";
+import { useI18n } from "./i18n";
 import { api, events, pickVideoFile } from "./services/tauri";
-import { applyLocaleToDom, applyThemeToDom, useAppStore } from "./stores/appStore";
+import {
+  applyFontToDom,
+  applyLocaleToDom,
+  applyThemeToDom,
+  useAppStore,
+} from "./stores/appStore";
 import { formatTime } from "./utils/time";
 
 export const App: React.FC = () => {
-  const { locale, setLocale, t } = useI18n();
+  const { locale, t } = useI18n();
   const theme = useAppStore((s) => s.theme);
-  const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const fontFamily = useAppStore((s) => s.fontFamily);
 
   const media = useAppStore((s) => s.media);
   const recentVideos = useAppStore((s) => s.recentVideos);
@@ -33,11 +37,13 @@ export const App: React.FC = () => {
   const bumpCacheRefreshToken = useAppStore((s) => s.bumpCacheRefreshToken);
   const setRecentVideos = useAppStore((s) => s.setRecentVideos);
   const setModelsOverview = useAppStore((s) => s.setModelsOverview);
+  const setAudioCacheDirInfo = useAppStore((s) => s.setAudioCacheDirInfo);
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const setShowModelModal = useAppStore((s) => s.setShowModelModal);
   const setShowShortcutsModal = useAppStore((s) => s.setShowShortcutsModal);
+  const setShowSettingsModal = useAppStore((s) => s.setShowSettingsModal);
   const appendSegment = useAppStore((s) => s.appendSegment);
   const updateAsrStatus = useAppStore((s) => s.updateAsrStatus);
   const completeAsrTask = useAppStore((s) => s.completeAsrTask);
@@ -55,14 +61,18 @@ export const App: React.FC = () => {
 
   const loadInitialData = useCallback(async () => {
     try {
-      const [overview, recents, gpuLimit] = await Promise.all([
+      const [overview, recents, gpuLimit, audioCacheInfo] = await Promise.all([
         api.listModels(),
         api.getRecentVideos(),
         api.getAsrGpuLoadLimit().catch(() => 100),
+        api.getAudioCacheDirInfo().catch(() => null),
       ]);
       setModelsOverview(overview);
       setRecentVideos(recents);
       setGpuLoadLimitPercent(gpuLimit);
+      if (audioCacheInfo) {
+        setAudioCacheDirInfo(audioCacheInfo);
+      }
 
       // Prefer an already downloaded ASR model as default selection
       const downloadedAsr = overview.models.find((m) => !m.is_vad && m.downloaded);
@@ -72,7 +82,13 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error("Failed to initialize CineLingo:", err);
     }
-  }, [setGpuLoadLimitPercent, setModelsOverview, setRecentVideos, setSelectedModelId]);
+  }, [
+    setAudioCacheDirInfo,
+    setGpuLoadLimitPercent,
+    setModelsOverview,
+    setRecentVideos,
+    setSelectedModelId,
+  ]);
 
   const openVideoPath = useCallback(
     async (filePath: string) => {
@@ -106,7 +122,7 @@ export const App: React.FC = () => {
     }
   }, [openVideoPath, t]);
 
-  // Sync theme and locale to DOM on mount and whenever changed
+  // Sync theme, locale, and display font to DOM on mount and whenever changed
   useEffect(() => {
     applyThemeToDom(theme);
   }, [theme]);
@@ -114,6 +130,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     applyLocaleToDom(locale);
   }, [locale]);
+
+  useEffect(() => {
+    applyFontToDom(fontFamily);
+  }, [fontFamily]);
 
   // Initial load + Tauri event subscriptions
   useEffect(() => {
@@ -320,43 +340,14 @@ export const App: React.FC = () => {
             />
           </button>
 
-          {/* Compact UI Language Switcher */}
-          <div
-            title={t("app.languageSwitcherTitle")}
-            className="inline-flex h-[30px] items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-xs text-zinc-700 transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-700"
-          >
-            <Languages className="h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
-            <select
-              value={locale}
-              onChange={(e) => setLocale(e.target.value as UiLocale)}
-              title={t("app.languageSwitcherTitle")}
-              aria-label={t("app.languageSwitcherTitle")}
-              className="cursor-pointer bg-transparent text-xs font-medium text-zinc-700 outline-none dark:bg-zinc-900 dark:text-zinc-200"
-            >
-              {UI_LOCALE_OPTIONS.map((opt) => (
-                <option
-                  key={opt.value}
-                  value={opt.value}
-                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                >
-                  {opt.shortLabel}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Theme Toggle (Light / Dark) */}
           <button
-            onClick={toggleTheme}
-            title={theme === "dark" ? t("app.themeToLight") : t("app.themeToDark")}
-            aria-label={theme === "dark" ? t("app.themeToLight") : t("app.themeToDark")}
-            className="rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-900 dark:hover:text-white"
+            onClick={() => setShowSettingsModal(true)}
+            title={t("app.settings")}
+            aria-label={t("app.settings")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-white"
           >
-            {theme === "dark" ? (
-              <Sun className="h-4 w-4 text-amber-400" />
-            ) : (
-              <Moon className="h-4 w-4 text-indigo-600" />
-            )}
+            <Settings className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+            <span>{t("app.settings")}</span>
           </button>
 
           <button
@@ -417,6 +408,7 @@ export const App: React.FC = () => {
       )}
 
       <ModelManagerModal />
+      <SettingsModal />
       <ShortcutsModal />
     </div>
   );

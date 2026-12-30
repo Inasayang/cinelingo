@@ -2,6 +2,10 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --default-font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif;
+  }
+
   html {
     color-scheme: light;
   }
@@ -15,7 +19,14 @@
   #root {
     height: 100%;
     overflow: hidden;
-    font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif;
+    font-family: var(--app-font-family, var(--default-font-family));
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
   }
 
   ::-webkit-scrollbar {

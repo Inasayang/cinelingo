@@ -9,6 +9,7 @@ export const ja: Record<TranslationKey, string> = {
   "app.progress": "再生位置 {time}",
   "app.cachedSubtitles": "字幕キャッシュ済",
   "app.modelManager": "モデル管理",
+  "app.settings": "設定",
   "app.shortcuts": "ショートカット一覧",
   "app.dragOverlay": "ドロップしてローカル動画を開く",
   "app.splitResizeTitle": "ドラッグして左右の幅を調整",
@@ -259,6 +260,7 @@ export const ja: Record<TranslationKey, string> = {
   "dialog.pickModelFileTitle": "ローカルモデルファイルを選択 (.bin / .gguf / .onnx)",
   "dialog.pickModelFileFilter": "モデルファイル",
   "dialog.pickModelsDirTitle": "モデル保存先フォルダを選択",
+  "dialog.pickAudioCacheDirTitle": "音声キャッシュ保存先フォルダを選択",
   "dialog.exportTitle": "{format} としてエクスポート",
   "dialog.exportSrt": "SRT 字幕",
   "dialog.exportVtt": "WebVTT 字幕",
@@ -279,4 +281,56 @@ export const ja: Record<TranslationKey, string> = {
   "event.Cry": "😭 泣き声",
   "event.Breath": "💨 呼吸",
   "event.Cough": "😷 咳",
+
+  // Settings modal
+  "settings.title": "設定",
+  "settings.subtitle":
+    "テーマ・表示言語・フォント・保存先フォルダ・認識パフォーマンスを設定",
+  "settings.sectionAppearance": "外観と言語",
+  "settings.themeLabel": "テーマカラー",
+  "settings.themeDark": "ダーク",
+  "settings.themeLight": "ライト",
+  "settings.languageLabel": "表示言語",
+  "settings.fontLabel": "表示フォント",
+  "settings.fontDefault": "システム既定フォント",
+  "settings.fontSearchPlaceholder": "インストール済みフォントを検索...",
+  "settings.fontLoading": "システムフォントを読み込み中...",
+  "settings.fontLoadError": "システムフォント一覧の取得に失敗しました",
+  "settings.fontNoMatch": "一致するフォントが見つかりません",
+  "settings.fontCount": "{count} 種類のフォント",
+  "settings.fontReset": "既定に戻す",
+  "settings.fontPreviewLabel": "フォントプレビュー",
+  "settings.fontPreviewSample":
+    "CineLingo 精聴学習 · 日本語の字幕プレビュー · The quick brown fox 01:23",
+  "settings.sectionStorage": "保存先パス",
+  "settings.modelsDirLabel": "モデル保存先フォルダ",
+  "settings.modelsDirHint":
+    "新しくダウンロードしたモデルの保存先です。変更しても元のフォルダのファイルは削除されません。",
+  "settings.audioCacheDirLabel": "音声キャッシュ保存先 (audio-cache)",
+  "settings.audioCacheDirHint":
+    "デコード済みの 16 kHz WAV キャッシュの保存先です。既存のキャッシュには影響しません。",
+  "settings.audioCacheDirDisabled":
+    "音声デコードが完了または停止してから変更してください",
+  "settings.pendingPathLabel": "適用待ちの新パス",
+  "settings.migrateExistingModels": "元のフォルダにあるダウンロード済みモデルも移行する",
+  "settings.migrateExistingAudio":
+    "元のフォルダの 16 kHz 音声キャッシュも移行してインデックスを更新する",
+  "settings.apply": "適用",
+  "settings.applying": "適用中...",
+  "settings.migrating": "データを移行中...",
+  "settings.cancel": "キャンセル",
+  "settings.legacyModelsHint":
+    "既定フォルダに旧モデルファイルが残っています。現在のフォルダへ移行できます。",
+  "settings.legacyAudioHint":
+    "既定フォルダに旧音声キャッシュが残っています。移行してパスを自動更新できます。",
+  "settings.migrateFromDefault": "既定フォルダから移行",
+  "settings.dirUpdated": "フォルダを更新しました。",
+  "settings.modelsMigrated": "完了：{moved} 個のモデルを移行（{size}）{skipped}",
+  "settings.audioMigrated": "完了：{moved} 件の音声キャッシュを移行（{size}）{skipped}",
+  "settings.migratedSkippedSuffix": "、既存 {count} 件をスキップ",
+  "settings.migratedNone": "移行対象の旧ファイルはありませんでした。フォルダは最新です。",
+  "settings.sectionPerformance": "音声認識パフォーマンス",
+  "settings.gpuLimitLabel": "GPU 負荷上限",
+  "settings.gpuLimitHint":
+    "チャンク間の動的スリープで平均 GPU 使用率と発熱を抑えます。認識中でも即時反映されます。",
 };

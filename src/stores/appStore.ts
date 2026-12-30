@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type {
+  AudioCacheDirInfo,
   CachedTranscriptMeta,
   DecodedAudioInfo,
   ModelDownloadProgressEvent,
@@ -14,6 +15,9 @@ import type {
 
 const THEME_STORAGE_KEY = "cinelingo_theme";
 const LOCALE_STORAGE_KEY = "cinelingo_locale";
+const FONT_STORAGE_KEY = "cinelingo_font_family";
+const DEFAULT_FONT_STACK =
+  '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
 const LOCALE_HTML_LANG: Record<UiLocale, string> = {
   zh: "zh-CN",
@@ -53,10 +57,28 @@ export function readInitialLocale(): UiLocale {
   return "zh";
 }
 
+export function readInitialFontFamily(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const saved = window.localStorage.getItem(FONT_STORAGE_KEY);
+    if (saved && saved.trim()) {
+      return saved.trim();
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return "";
+}
+
 export function applyThemeToDom(theme: ThemeMode): void {
   if (typeof document !== "undefined") {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    document.documentElement.style.colorScheme = theme;
+    const isDark = theme === "dark";
+    if (document.documentElement.classList.contains("dark") !== isDark) {
+      document.documentElement.classList.toggle("dark", isDark);
+    }
+    if (document.documentElement.style.colorScheme !== theme) {
+      document.documentElement.style.colorScheme = theme;
+    }
   }
   if (typeof window !== "undefined") {
     try {
@@ -69,8 +91,14 @@ export function applyThemeToDom(theme: ThemeMode): void {
 
 export function applyLocaleToDom(locale: UiLocale): void {
   if (typeof document !== "undefined") {
-    document.documentElement.lang = LOCALE_HTML_LANG[locale];
-    document.title = LOCALE_TITLES[locale];
+    const nextLang = LOCALE_HTML_LANG[locale];
+    if (document.documentElement.lang !== nextLang) {
+      document.documentElement.lang = nextLang;
+    }
+    const nextTitle = LOCALE_TITLES[locale];
+    if (document.title !== nextTitle) {
+      document.title = nextTitle;
+    }
   }
   if (typeof window !== "undefined") {
     try {
@@ -81,10 +109,38 @@ export function applyLocaleToDom(locale: UiLocale): void {
   }
 }
 
+export function applyFontToDom(fontFamily: string): void {
+  const trimmed = fontFamily.trim();
+  if (typeof document !== "undefined") {
+    if (trimmed) {
+      const escaped = trimmed.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      document.documentElement.style.setProperty(
+        "--app-font-family",
+        `"${escaped}", ${DEFAULT_FONT_STACK}`
+      );
+    } else {
+      document.documentElement.style.removeProperty("--app-font-family");
+    }
+  }
+  if (typeof window !== "undefined") {
+    try {
+      if (trimmed) {
+        window.localStorage.setItem(FONT_STORAGE_KEY, trimmed);
+      } else {
+        window.localStorage.removeItem(FONT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+}
+
 interface AppStoreState {
   // Appearance & i18n
   theme: ThemeMode;
   locale: UiLocale;
+  fontFamily: string;
+  audioCacheDirInfo: AudioCacheDirInfo | null;
 
   // Media & playback
   media: OpenedMedia | null;
@@ -135,6 +191,7 @@ interface AppStoreState {
   autoScroll: boolean;
   showModelModal: boolean;
   showShortcutsModal: boolean;
+  showSettingsModal: boolean;
 
   // Models
   modelsOverview: ModelsOverview | null;
@@ -144,6 +201,8 @@ interface AppStoreState {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setLocale: (locale: UiLocale) => void;
+  setFontFamily: (fontFamily: string) => void;
+  setAudioCacheDirInfo: (info: AudioCacheDirInfo | null) => void;
 
   setMedia: (media: OpenedMedia | null) => void;
   setRecentVideos: (videos: RecentVideo[]) => void;
@@ -201,6 +260,7 @@ interface AppStoreState {
   setAutoScroll: (v: boolean) => void;
   setShowModelModal: (v: boolean) => void;
   setShowShortcutsModal: (v: boolean) => void;
+  setShowSettingsModal: (v: boolean) => void;
 
   setModelsOverview: (overview: ModelsOverview) => void;
   updateDownloadProgress: (ev: ModelDownloadProgressEvent) => void;
@@ -209,6 +269,8 @@ interface AppStoreState {
 export const useAppStore = create<AppStoreState>((set) => ({
   theme: readInitialTheme(),
   locale: readInitialLocale(),
+  fontFamily: readInitialFontFamily(),
+  audioCacheDirInfo: null,
 
   media: null,
   recentVideos: [],
@@ -254,6 +316,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   autoScroll: true,
   showModelModal: false,
   showShortcutsModal: false,
+  showSettingsModal: false,
 
   modelsOverview: null,
   downloadProgress: {},
@@ -274,6 +337,14 @@ export const useAppStore = create<AppStoreState>((set) => ({
     applyLocaleToDom(locale);
     set({ locale });
   },
+
+  setFontFamily: (fontFamily) => {
+    const trimmed = fontFamily.trim();
+    applyFontToDom(trimmed);
+    set({ fontFamily: trimmed });
+  },
+
+  setAudioCacheDirInfo: (audioCacheDirInfo) => set({ audioCacheDirInfo }),
 
   setMedia: (media) =>
     set({
@@ -486,6 +557,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   setAutoScroll: (autoScroll) => set({ autoScroll }),
   setShowModelModal: (showModelModal) => set({ showModelModal }),
   setShowShortcutsModal: (showShortcutsModal) => set({ showShortcutsModal }),
+  setShowSettingsModal: (showSettingsModal) => set({ showSettingsModal }),
 
   setModelsOverview: (modelsOverview) => set({ modelsOverview }),
   updateDownloadProgress: (ev) =>

@@ -39,10 +39,60 @@ pub struct ModelsOverview {
     pub models_dir: String,
     pub default_models_dir: String,
     pub is_custom_models_dir: bool,
+    pub has_default_legacy_models: bool,
     pub whisper_compiled: bool,
     pub directml_enabled: bool,
     pub whisper_gpu_enabled: bool,
     pub models: Vec<ModelStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCacheDirInfo {
+    pub cache_dir: String,
+    pub default_cache_dir: String,
+    pub is_custom_cache_dir: bool,
+    pub has_default_legacy_cache: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MigrationSummary {
+    pub moved_items: usize,
+    pub skipped_items: usize,
+    pub moved_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelsDirApplyResult {
+    pub overview: ModelsOverview,
+    pub migration: MigrationSummary,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCacheDirApplyResult {
+    pub info: AudioCacheDirInfo,
+    pub migration: MigrationSummary,
+}
+
+fn build_models_overview(registry: &ModelRegistry) -> ModelsOverview {
+    ModelsOverview {
+        models_dir: registry.base_dir().to_string_lossy().to_string(),
+        default_models_dir: registry.default_dir().to_string_lossy().to_string(),
+        is_custom_models_dir: registry.is_custom_base_dir(),
+        has_default_legacy_models: registry.has_default_dir_legacy_models(),
+        whisper_compiled: cfg!(feature = "whisper"),
+        directml_enabled: cfg!(feature = "directml"),
+        whisper_gpu_enabled: cfg!(any(feature = "cuda", feature = "vulkan")),
+        models: registry.list_status(),
+    }
+}
+
+fn build_audio_cache_dir_info(audio_cache: &AudioCacheManager) -> AudioCacheDirInfo {
+    AudioCacheDirInfo {
+        cache_dir: audio_cache.cache_dir().to_string_lossy().to_string(),
+        default_cache_dir: audio_cache.default_dir().to_string_lossy().to_string(),
+        is_custom_cache_dir: audio_cache.is_custom_cache_dir(),
+        has_default_legacy_cache: audio_cache.has_default_dir_legacy_cache(),
+    }
 }
 
 #[tauri::command]
@@ -166,6 +216,100 @@ pub fn delete_decoded_audio_cache(
         .audio_cache
         .delete_cache(&file_hash, &state.db)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_audio_cache_dir_info(state: State<'_, AppState>) -> AudioCacheDirInfo {
+    build_audio_cache_dir_info(&state.audio_cache)
+}
+
+#[tauri::command]
+pub fn set_audio_cache_dir(
+    dir_path: String,
+    state: State<'_, AppState>,
+) -> Result<AudioCacheDirInfo, String> {
+    if state.audio_cache.has_active_decode() {
+        return Err("当前有音频正在解码，请等待解码完成或取消后再修改缓存目录。".into());
+    }
+    state
+        .audio_cache
+        .set_cache_dir(Path::new(&dir_path))
+        .map_err(|e| e.to_string())?;
+    Ok(build_audio_cache_dir_info(&state.audio_cache))
+}
+
+#[tauri::command]
+pub fn reset_audio_cache_dir(
+    state: State<'_, AppState>,
+) -> Result<AudioCacheDirInfo, String> {
+    if state.audio_cache.has_active_decode() {
+        return Err("当前有音频正在解码，请等待解码完成或取消后再恢复默认目录。".into());
+    }
+    state
+        .audio_cache
+        .reset_cache_dir()
+        .map_err(|e| e.to_string())?;
+    Ok(build_audio_cache_dir_info(&state.audio_cache))
+}
+
+#[tauri::command]
+pub async fn apply_audio_cache_dir(
+    dir_path: Option<String>,
+    migrate: bool,
+    state: State<'_, AppState>,
+) -> Result<AudioCacheDirApplyResult, String> {
+    if state.audio_cache.has_active_decode() {
+        return Err("当前有音频正在解码，请等待解码完成或取消后再修改缓存目录。".into());
+    }
+    let audio_cache = Arc::clone(&state.audio_cache);
+    let stats = tauri::async_runtime::spawn_blocking(move || match dir_path {
+        Some(p) => audio_cache
+            .set_cache_dir_with_migration(Path::new(&p), migrate)
+            .map(|(_, stats)| stats),
+        None => audio_cache
+            .reset_cache_dir_with_migration(migrate)
+            .map(|(_, stats)| stats),
+    })
+    .await
+    .map_err(|e| format!("切换音频缓存目录任务失败: {e}"))?
+    .map_err(|e| e.to_string())?;
+
+    Ok(AudioCacheDirApplyResult {
+        info: build_audio_cache_dir_info(&state.audio_cache),
+        migration: MigrationSummary {
+            moved_items: stats.moved_files,
+            skipped_items: stats.skipped_files,
+            moved_bytes: stats.moved_bytes,
+        },
+    })
+}
+
+#[tauri::command]
+pub async fn migrate_audio_cache_from_default(
+    state: State<'_, AppState>,
+) -> Result<AudioCacheDirApplyResult, String> {
+    if state.audio_cache.has_active_decode() {
+        return Err("当前有音频正在解码，请等待解码完成或取消后再迁移缓存文件。".into());
+    }
+    let audio_cache = Arc::clone(&state.audio_cache);
+    let stats = tauri::async_runtime::spawn_blocking(move || audio_cache.migrate_from_default_dir())
+        .await
+        .map_err(|e| format!("迁移音频缓存任务失败: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    Ok(AudioCacheDirApplyResult {
+        info: build_audio_cache_dir_info(&state.audio_cache),
+        migration: MigrationSummary {
+            moved_items: stats.moved_files,
+            skipped_items: stats.skipped_files,
+            moved_bytes: stats.moved_bytes,
+        },
+    })
+}
+
+#[tauri::command]
+pub fn list_system_fonts() -> Result<Vec<String>, String> {
+    crate::media::fonts::list_system_fonts().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -297,15 +441,7 @@ pub fn update_segment(
 
 #[tauri::command]
 pub fn list_models(state: State<'_, AppState>) -> ModelsOverview {
-    ModelsOverview {
-        models_dir: state.registry.base_dir().to_string_lossy().to_string(),
-        default_models_dir: state.registry.default_dir().to_string_lossy().to_string(),
-        is_custom_models_dir: state.registry.is_custom_base_dir(),
-        whisper_compiled: cfg!(feature = "whisper"),
-        directml_enabled: cfg!(feature = "directml"),
-        whisper_gpu_enabled: cfg!(any(feature = "cuda", feature = "vulkan")),
-        models: state.registry.list_status(),
-    }
+    build_models_overview(&state.registry)
 }
 
 #[tauri::command]
@@ -320,7 +456,7 @@ pub fn set_models_dir(
         .registry
         .set_base_dir(Path::new(&dir_path))
         .map_err(|e| e.to_string())?;
-    Ok(list_models(state))
+    Ok(build_models_overview(&state.registry))
 }
 
 #[tauri::command]
@@ -332,7 +468,62 @@ pub fn reset_models_dir(state: State<'_, AppState>) -> Result<ModelsOverview, St
         .registry
         .reset_base_dir()
         .map_err(|e| e.to_string())?;
-    Ok(list_models(state))
+    Ok(build_models_overview(&state.registry))
+}
+
+#[tauri::command]
+pub async fn apply_models_dir(
+    dir_path: Option<String>,
+    migrate: bool,
+    state: State<'_, AppState>,
+) -> Result<ModelsDirApplyResult, String> {
+    if state.downloader.has_active_downloads() {
+        return Err("当前有模型正在下载，请等待下载完成或取消后再修改安装目录。".into());
+    }
+    let registry = Arc::clone(&state.registry);
+    let stats = tauri::async_runtime::spawn_blocking(move || match dir_path {
+        Some(p) => registry
+            .set_base_dir_with_migration(Path::new(&p), migrate)
+            .map(|(_, stats)| stats),
+        None => registry
+            .reset_base_dir_with_migration(migrate)
+            .map(|(_, stats)| stats),
+    })
+    .await
+    .map_err(|e| format!("切换模型目录任务失败: {e}"))?
+    .map_err(|e| e.to_string())?;
+
+    Ok(ModelsDirApplyResult {
+        overview: build_models_overview(&state.registry),
+        migration: MigrationSummary {
+            moved_items: stats.moved_models,
+            skipped_items: stats.skipped_models,
+            moved_bytes: stats.moved_bytes,
+        },
+    })
+}
+
+#[tauri::command]
+pub async fn migrate_models_from_default(
+    state: State<'_, AppState>,
+) -> Result<ModelsDirApplyResult, String> {
+    if state.downloader.has_active_downloads() {
+        return Err("当前有模型正在下载，请等待下载完成或取消后再迁移模型。".into());
+    }
+    let registry = Arc::clone(&state.registry);
+    let stats = tauri::async_runtime::spawn_blocking(move || registry.migrate_from_default_dir())
+        .await
+        .map_err(|e| format!("迁移模型任务失败: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    Ok(ModelsDirApplyResult {
+        overview: build_models_overview(&state.registry),
+        migration: MigrationSummary {
+            moved_items: stats.moved_models,
+            skipped_items: stats.skipped_models,
+            moved_bytes: stats.moved_bytes,
+        },
+    })
 }
 
 #[tauri::command]

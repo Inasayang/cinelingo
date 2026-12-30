@@ -66,6 +66,13 @@ pub struct ModelStatusDto {
     pub is_custom_path: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ModelMigrationStats {
+    pub moved_models: usize,
+    pub skipped_models: usize,
+    pub moved_bytes: u64,
+}
+
 pub struct ModelRegistry {
     default_dir: PathBuf,
     sherpa_runtime_dir: PathBuf,
@@ -408,7 +415,26 @@ impl ModelRegistry {
         self.base_dir() != self.default_dir
     }
 
+    pub fn has_default_dir_legacy_models(&self) -> bool {
+        if !self.is_custom_base_dir() || paths_equal(&self.base_dir(), &self.default_dir) {
+            return false;
+        }
+        self.models.iter().any(|m| {
+            let p = self.default_dir.join(&m.id);
+            p.is_dir() && dir_or_file_size(&p) > 0
+        })
+    }
+
     pub fn set_base_dir(&self, new_dir: &Path) -> Result<PathBuf> {
+        self.set_base_dir_with_migration(new_dir, false)
+            .map(|(path, _)| path)
+    }
+
+    pub fn set_base_dir_with_migration(
+        &self,
+        new_dir: &Path,
+        migrate: bool,
+    ) -> Result<(PathBuf, ModelMigrationStats)> {
         let trimmed = new_dir.to_string_lossy().trim().to_string();
         if trimmed.is_empty() {
             return Err(anyhow!("模型安装目录不能为空"));
@@ -421,7 +447,7 @@ impl ModelRegistry {
             )
         })?;
 
-        // Verify directory is writable
+        // Verify directory is writable before migrating
         let probe = target.join(format!(".lbv_write_test_{}", uuid::Uuid::new_v4()));
         fs::write(&probe, b"ok").map_err(|e| {
             anyhow!(
@@ -431,17 +457,46 @@ impl ModelRegistry {
         })?;
         let _ = fs::remove_file(&probe);
 
+        let old_dir = self.base_dir();
+        let stats = if migrate && !paths_equal(&old_dir, &target) {
+            migrate_models_between(&self.models, &old_dir, &target)?
+        } else {
+            ModelMigrationStats::default()
+        };
+
         self.db
             .set_setting("models_dir", &target.to_string_lossy())?;
         *self.base_dir.write().expect("base_dir lock poisoned") = target.clone();
-        Ok(target)
+        Ok((target, stats))
     }
 
     pub fn reset_base_dir(&self) -> Result<PathBuf> {
+        self.reset_base_dir_with_migration(false)
+            .map(|(path, _)| path)
+    }
+
+    pub fn reset_base_dir_with_migration(
+        &self,
+        migrate: bool,
+    ) -> Result<(PathBuf, ModelMigrationStats)> {
         fs::create_dir_all(&self.default_dir)?;
+        let old_dir = self.base_dir();
+        let stats = if migrate && !paths_equal(&old_dir, &self.default_dir) {
+            migrate_models_between(&self.models, &old_dir, &self.default_dir)?
+        } else {
+            ModelMigrationStats::default()
+        };
         self.db.delete_setting("models_dir")?;
         *self.base_dir.write().expect("base_dir lock poisoned") = self.default_dir.clone();
-        Ok(self.default_dir.clone())
+        Ok((self.default_dir.clone(), stats))
+    }
+
+    pub fn migrate_from_default_dir(&self) -> Result<ModelMigrationStats> {
+        if !self.is_custom_base_dir() {
+            return Ok(ModelMigrationStats::default());
+        }
+        let target = self.base_dir();
+        migrate_models_between(&self.models, &self.default_dir, &target)
     }
 
     pub fn model_dir(&self, model_id: &str) -> PathBuf {
@@ -631,6 +686,152 @@ impl ModelRegistry {
     }
 }
 
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn part_path_for(path: &Path) -> PathBuf {
+    let mut part_os = path.as_os_str().to_os_string();
+    part_os.push(".part");
+    PathBuf::from(part_os)
+}
+
+fn copy_verify_and_move_file(src: &Path, dst: &Path) -> Result<u64> {
+    let src_len = fs::metadata(src)
+        .map_err(|e| anyhow!("读取源文件元数据失败 ({}): {e}", src.display()))?
+        .len();
+    let part_path = part_path_for(dst);
+
+    let copied = match fs::copy(src, &part_path) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_file(&part_path);
+            return Err(anyhow!(
+                "复制模型文件失败 ({} -> {}): {e}",
+                src.display(),
+                dst.display()
+            ));
+        }
+    };
+
+    if copied != src_len {
+        let _ = fs::remove_file(&part_path);
+        return Err(anyhow!(
+            "模型文件复制完整性校验失败 ({}): 期望 {} 字节，实际 {} 字节",
+            dst.display(),
+            src_len,
+            copied
+        ));
+    }
+
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
+    }
+
+    if let Err(e) = fs::rename(&part_path, dst) {
+        let _ = fs::remove_file(&part_path);
+        return Err(anyhow!(
+            "原子替换模型文件失败 ({} -> {}): {e}",
+            part_path.display(),
+            dst.display()
+        ));
+    }
+
+    fs::remove_file(src)
+        .map_err(|e| anyhow!("删除源模型文件失败 ({}): {e}", src.display()))?;
+    Ok(copied)
+}
+
+fn migrate_dir_recursive(
+    src_dir: &Path,
+    dst_dir: &Path,
+    moved_files: &mut usize,
+    skipped_files: &mut usize,
+    moved_bytes: &mut u64,
+) -> Result<()> {
+    for entry in fs::read_dir(src_dir)
+        .map_err(|e| anyhow!("读取源模型目录失败 ({}): {e}", src_dir.display()))?
+    {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst_dir.join(entry.file_name());
+        let file_type = entry.file_type()?;
+
+        if file_type.is_dir() {
+            migrate_dir_recursive(
+                &src_path,
+                &dst_path,
+                moved_files,
+                skipped_files,
+                moved_bytes,
+            )?;
+            let _ = fs::remove_dir(&src_path);
+        } else if file_type.is_file() {
+            let dst_exists_non_empty = dst_path.is_file()
+                && fs::metadata(&dst_path).map(|m| m.len() > 0).unwrap_or(false);
+            if dst_exists_non_empty {
+                *skipped_files += 1;
+            } else {
+                fs::create_dir_all(dst_dir).map_err(|e| {
+                    anyhow!("创建目标模型目录失败 ({}): {e}", dst_dir.display())
+                })?;
+                let bytes = copy_verify_and_move_file(&src_path, &dst_path)?;
+                *moved_files += 1;
+                *moved_bytes += bytes;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn migrate_models_between(
+    models: &[ModelInfo],
+    from_dir: &Path,
+    to_dir: &Path,
+) -> Result<ModelMigrationStats> {
+    if !from_dir.is_dir() || paths_equal(from_dir, to_dir) {
+        return Ok(ModelMigrationStats::default());
+    }
+    fs::create_dir_all(to_dir)
+        .map_err(|e| anyhow!("创建目标模型根目录失败 ({}): {e}", to_dir.display()))?;
+
+    let mut stats = ModelMigrationStats::default();
+    for model in models {
+        let src_model_dir = from_dir.join(&model.id);
+        if !src_model_dir.is_dir() {
+            continue;
+        }
+        let dst_model_dir = to_dir.join(&model.id);
+        let mut model_moved_files = 0usize;
+        let mut model_skipped_files = 0usize;
+        let mut model_moved_bytes = 0u64;
+
+        migrate_dir_recursive(
+            &src_model_dir,
+            &dst_model_dir,
+            &mut model_moved_files,
+            &mut model_skipped_files,
+            &mut model_moved_bytes,
+        )?;
+        let _ = fs::remove_dir(&src_model_dir);
+
+        if model_moved_files > 0 {
+            stats.moved_models += 1;
+            stats.moved_bytes += model_moved_bytes;
+        } else if model_skipped_files > 0 {
+            stats.skipped_models += 1;
+        }
+    }
+
+    Ok(stats)
+}
+
 fn dir_or_file_size(path: &Path) -> u64 {
     if path.is_file() {
         return path.metadata().map(|m| m.len()).unwrap_or(0);
@@ -690,6 +891,98 @@ mod tests {
         assert!(!reloaded.is_custom_base_dir());
 
         drop(reloaded);
+        drop(registry);
+        drop(db);
+        let _ = fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn test_models_dir_migration_moves_files_and_skips_existing() {
+        let base_tmp = std::env::temp_dir().join(format!(
+            "cinelingo_models_migrate_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let db_path = base_tmp.join("test.db");
+        let default_dir = base_tmp.join("default_models");
+        let runtime_dir = base_tmp.join("sherpa_runtime");
+        let custom_dir = base_tmp.join("custom_models");
+
+        let db = Arc::new(Database::open(&db_path).unwrap());
+        let registry =
+            ModelRegistry::new(default_dir.clone(), runtime_dir, Arc::clone(&db)).unwrap();
+
+        // Built-in model with nested tokenizer/vocab.json in default_dir
+        let qwen_src = default_dir.join("qwen3-asr-0.6b-int8");
+        fs::create_dir_all(qwen_src.join("tokenizer")).unwrap();
+        let conv_bytes = b"fake-conv-frontend-onnx";
+        let vocab_bytes = b"{\"hello\": 1}";
+        fs::write(qwen_src.join("conv_frontend.onnx"), conv_bytes).unwrap();
+        fs::write(qwen_src.join("tokenizer").join("vocab.json"), vocab_bytes).unwrap();
+
+        // Built-in model present in BOTH default_dir and custom_dir (should be skipped)
+        let vad_src = default_dir.join("silero-vad");
+        let vad_dst = custom_dir.join("silero-vad");
+        fs::create_dir_all(&vad_src).unwrap();
+        fs::create_dir_all(&vad_dst).unwrap();
+        fs::write(vad_src.join("silero_vad.onnx"), b"old-vad-bytes").unwrap();
+        fs::write(vad_dst.join("silero_vad.onnx"), b"existing-vad-bytes").unwrap();
+
+        // Unrelated directory in default_dir (must be left untouched)
+        let unrelated_src = default_dir.join("unrelated-folder");
+        fs::create_dir_all(&unrelated_src).unwrap();
+        fs::write(unrelated_src.join("keep.txt"), b"do-not-touch").unwrap();
+
+        let (new_path, stats) = registry
+            .set_base_dir_with_migration(&custom_dir, true)
+            .unwrap();
+        assert_eq!(new_path, custom_dir);
+        assert_eq!(registry.base_dir(), custom_dir);
+        assert_eq!(stats.moved_models, 1);
+        assert_eq!(stats.skipped_models, 1);
+        assert_eq!(
+            stats.moved_bytes,
+            (conv_bytes.len() + vocab_bytes.len()) as u64
+        );
+
+        // Verify qwen model moved cleanly including nested file, and source dir removed
+        assert_eq!(
+            fs::read(custom_dir.join("qwen3-asr-0.6b-int8").join("conv_frontend.onnx")).unwrap(),
+            conv_bytes
+        );
+        assert_eq!(
+            fs::read(
+                custom_dir
+                    .join("qwen3-asr-0.6b-int8")
+                    .join("tokenizer")
+                    .join("vocab.json")
+            )
+            .unwrap(),
+            vocab_bytes
+        );
+        assert!(!qwen_src.exists());
+
+        // Verify existing silero-vad in destination was NOT overwritten and source left untouched
+        assert_eq!(
+            fs::read(vad_dst.join("silero_vad.onnx")).unwrap(),
+            b"existing-vad-bytes"
+        );
+        assert_eq!(
+            fs::read(vad_src.join("silero_vad.onnx")).unwrap(),
+            b"old-vad-bytes"
+        );
+
+        // Verify unrelated folder was NOT moved
+        assert_eq!(
+            fs::read(unrelated_src.join("keep.txt")).unwrap(),
+            b"do-not-touch"
+        );
+        assert!(!custom_dir.join("unrelated-folder").exists());
+
+        // Legacy detection sees remaining silero-vad in default_dir, and clears once removed
+        assert!(registry.has_default_dir_legacy_models());
+        fs::remove_dir_all(&vad_src).unwrap();
+        assert!(!registry.has_default_dir_legacy_models());
+
         drop(registry);
         drop(db);
         let _ = fs::remove_dir_all(&base_tmp);
