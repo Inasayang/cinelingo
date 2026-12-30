@@ -30,6 +30,7 @@ import {
   ShimmerButton,
   SpotlightCard,
 } from "../ui/MagicEffects";
+import { RubyText } from "../ui/RubyText";
 
 interface VideoPlayerProps {
   onOpenFile: () => void;
@@ -59,6 +60,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const shadowingPauseSec = useAppStore((s) => s.shadowingPauseSec);
   const abLoop = useAppStore((s) => s.abLoop);
   const subtitleOverlayMode = useAppStore((s) => s.subtitleOverlayMode);
+  const showFurigana = useAppStore((s) => s.showFurigana);
+  const furiganaMap = useAppStore((s) => s.furiganaMap);
 
   const setCurrentTime = useAppStore((s) => s.setCurrentTime);
   const setDuration = useAppStore((s) => s.setDuration);
@@ -473,7 +476,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 }`}
                 title={subtitleOverlayMode === "blur" ? t("player.blurTooltip") : undefined}
               >
-                {activeSegment.text}
+                {showFurigana && furiganaMap[activeSegment.segment_index] ? (
+                  <RubyText
+                    text={activeSegment.text}
+                    rubyTokens={furiganaMap[activeSegment.segment_index]}
+                    variant="overlay"
+                  />
+                ) : (
+                  activeSegment.text
+                )}
               </div>
             </motion.div>
           )}

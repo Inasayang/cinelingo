@@ -3,12 +3,14 @@ pub mod commands;
 pub mod db;
 pub mod media;
 pub mod models;
+pub mod nlp;
 
 use asr::AsrManager;
 use commands::AppState;
 use db::Database;
 use media::{audio_cache::AudioCacheManager, range_server::start_media_server};
 use models::{ModelDownloader, ModelRegistry};
+use nlp::furigana::FuriganaEngine;
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -47,6 +49,7 @@ pub fn run() {
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(100);
             let asr = Arc::new(AsrManager::new_with_gpu_load_limit(saved_gpu_load_limit));
+            let furigana = Arc::new(FuriganaEngine::new());
 
             let media_server = tauri::async_runtime::block_on(start_media_server())?;
 
@@ -57,6 +60,7 @@ pub fn run() {
                 downloader,
                 audio_cache,
                 asr,
+                furigana,
             });
 
             Ok(())
@@ -96,6 +100,8 @@ pub fn run() {
             commands::delete_model,
             commands::import_local_model,
             commands::export_transcript,
+            commands::get_furigana_status,
+            commands::annotate_japanese_furigana,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CineLingo");

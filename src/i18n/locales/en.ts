@@ -95,10 +95,10 @@ export const en: Record<TranslationKey, string> = {
   "models.catLargeShort": "Large",
   "models.catLargeSub":
     "~870 MB–1.1 GB · Highest accuracy for complex sentences, strong accents & full fidelity",
-  "models.catVad": "VAD Segmentation",
-  "models.catVadShort": "VAD",
+  "models.catVad": "Auxiliary & Dictionaries (VAD / Furigana)",
+  "models.catVadShort": "VAD & Dicts",
   "models.catVadSub":
-    "Shared voice activity detection for cleaner sentence boundaries & fewer silence hallucinations",
+    "Silero speech segmentation & Vibrato Japanese furigana dictionaries",
   "models.readyBadge": "Ready ({size})",
   "models.suitableLanguages": "Best for: {languages}",
   "models.sizeLabel": "Size: {size}",
@@ -221,6 +221,12 @@ export const en: Record<TranslationKey, string> = {
   "transcript.expandPanel": "Expand ASR Panel",
   "transcript.panelCollapsedCount": "{count} lines",
   "transcript.deleteBtn": "Delete",
+  "transcript.furigana": "Furigana",
+  "transcript.furiganaOnTitle": "Japanese furigana ON (click to disable)",
+  "transcript.furiganaOffTitle": "Enable Japanese furigana above kanji",
+  "transcript.furiganaNeedDict":
+    "No Japanese furigana dictionary (Vibrato UniDic / IPADIC) installed yet. Download one in Model Manager.",
+  "transcript.furiganaDownloadBtn": "Download Dictionary",
 
   // Language options (full & short)
   "lang.auto": "Auto Detect",

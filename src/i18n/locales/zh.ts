@@ -87,9 +87,9 @@ export const zh = {
   "models.catLarge": "高精度大模型",
   "models.catLargeShort": "大模型",
   "models.catLargeSub": "约 870 MB–1.1 GB · 最高识别精度，适合长难句、复杂口音与全精度需求",
-  "models.catVad": "辅助断句组件",
-  "models.catVadShort": "断句组件",
-  "models.catVadSub": "双引擎共用语音端点检测，提升断句自然度并减少静音幻觉",
+  "models.catVad": "辅助组件与词典 (VAD / 振假名)",
+  "models.catVadShort": "VAD 与词典",
+  "models.catVadSub": "Silero 语音断句与 Vibrato 日语振假名词典",
   "models.readyBadge": "已就绪 ({size})",
   "models.suitableLanguages": "适合语言：{languages}",
   "models.sizeLabel": "体积：{size}",
@@ -205,6 +205,12 @@ export const zh = {
   "transcript.expandPanel": "展开识别面板",
   "transcript.panelCollapsedCount": "{count} 句",
   "transcript.deleteBtn": "删除",
+  "transcript.furigana": "振假名",
+  "transcript.furiganaOnTitle": "已开启日语汉字振假名（点击关闭）",
+  "transcript.furiganaOffTitle": "开启日语汉字振假名显示",
+  "transcript.furiganaNeedDict":
+    "尚未下载日语振假名词典（Vibrato UniDic / IPADIC），请先在模型管理中下载。",
+  "transcript.furiganaDownloadBtn": "前往下载词典",
 
   // Language options (full & short)
   "lang.auto": "自动检测 (Auto)",

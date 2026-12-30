@@ -69,6 +69,8 @@ import {
   NumberTicker,
   ShimmerButton,
 } from "../ui/MagicEffects";
+import { RubyText } from "../ui/RubyText";
+import { shouldAnnotateFurigana } from "../../utils/furigana";
 
 export const TranscriptPanel: React.FC = () => {
   const { locale, t } = useI18n();
@@ -106,6 +108,9 @@ export const TranscriptPanel: React.FC = () => {
   const searchQuery = useAppStore((s) => s.searchQuery);
   const bookmarkedOnly = useAppStore((s) => s.bookmarkedOnly);
   const autoScroll = useAppStore((s) => s.autoScroll);
+  const showFurigana = useAppStore((s) => s.showFurigana);
+  const furiganaMap = useAppStore((s) => s.furiganaMap);
+  const furiganaStatus = useAppStore((s) => s.furiganaStatus);
 
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
@@ -125,6 +130,10 @@ export const TranscriptPanel: React.FC = () => {
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const setBookmarkedOnly = useAppStore((s) => s.setBookmarkedOnly);
   const setAutoScroll = useAppStore((s) => s.setAutoScroll);
+  const setShowFurigana = useAppStore((s) => s.setShowFurigana);
+  const setFuriganaMap = useAppStore((s) => s.setFuriganaMap);
+  const patchFuriganaForSegment = useAppStore((s) => s.patchFuriganaForSegment);
+  const setFuriganaStatus = useAppStore((s) => s.setFuriganaStatus);
   const setShowModelModal = useAppStore((s) => s.setShowModelModal);
 
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -379,6 +388,61 @@ export const TranscriptPanel: React.FC = () => {
     setAutoScroll(true);
   }, [media?.file_hash, setAutoScroll]);
 
+  // Batch-annotate Japanese furigana when enabled and dictionary is installed
+  const furiganaCount = Object.keys(furiganaMap).length;
+  useEffect(() => {
+    if (!showFurigana) return;
+    let cancelled = false;
+
+    void api
+      .getFuriganaStatus()
+      .then(async (status) => {
+        if (cancelled) return;
+        setFuriganaStatus(status);
+        if (!status.available || segments.length === 0) return;
+
+        const existingMap = useAppStore.getState().furiganaMap;
+        const missing = segments.filter(
+          (seg) =>
+            existingMap[seg.segment_index] === undefined &&
+            shouldAnnotateFurigana(seg.text, seg.language, selectedLanguage)
+        );
+        if (missing.length === 0) return;
+
+        const annotated = await api.annotateJapaneseFurigana(
+          missing.map((s) => s.text)
+        );
+        if (cancelled) return;
+
+        const nextMap = { ...useAppStore.getState().furiganaMap };
+        missing.forEach((seg, idx) => {
+          if (annotated[idx]) {
+            nextMap[seg.segment_index] = annotated[idx];
+          }
+        });
+        setFuriganaMap(nextMap);
+      })
+      .catch((err) => {
+        console.error("Failed to annotate Japanese furigana:", err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    showFurigana,
+    segments,
+    selectedLanguage,
+    modelsOverview,
+    setFuriganaMap,
+    setFuriganaStatus,
+  ]);
+
+  // Re-measure virtualized rows whenever furigana display changes line height
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [showFurigana, furiganaCount, rowVirtualizer]);
+
   // When media, model, language, or cacheRefreshToken changes, check local SQLite cache automatically
   useEffect(() => {
     if (!media || activeTaskId) return;
@@ -579,6 +643,21 @@ export const TranscriptPanel: React.FC = () => {
         void api
           .listVideoTranscripts(media.file_hash)
           .then(setCachedTranscripts)
+          .catch(() => {});
+      }
+      if (
+        updates.text !== undefined &&
+        showFurigana &&
+        furiganaStatus?.available &&
+        shouldAnnotateFurigana(nextText, seg.language, selectedLanguage)
+      ) {
+        void api
+          .annotateJapaneseFurigana([nextText])
+          .then((res) => {
+            if (res[0]) {
+              patchFuriganaForSegment(seg.segment_index, res[0]);
+            }
+          })
           .catch(() => {});
       }
     } catch (err) {
@@ -1319,6 +1398,24 @@ export const TranscriptPanel: React.FC = () => {
           <span>{t("transcript.autoScroll")}</span>
         </button>
 
+        <button
+          type="button"
+          onClick={() => setShowFurigana(!showFurigana)}
+          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+            showFurigana
+              ? "bg-mint/25 text-black ring-1 ring-mint dark:bg-mint/20 dark:text-mint dark:ring-mint/50"
+              : "border border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/70 dark:hover:text-white"
+          }`}
+          title={
+            showFurigana
+              ? t("transcript.furiganaOnTitle")
+              : t("transcript.furiganaOffTitle")
+          }
+        >
+          <Languages className="h-3.5 w-3.5" />
+          <span>{t("transcript.furigana")}</span>
+        </button>
+
         {/* Export dropdown */}
         <div className="relative">
           <button
@@ -1353,6 +1450,25 @@ export const TranscriptPanel: React.FC = () => {
           </AnimatedDropdown>
         </div>
       </div>
+
+      {/* Inline guidance when Furigana is enabled but no Vibrato dictionary is installed */}
+      <AnimatedCollapse
+        open={showFurigana && furiganaStatus !== null && !furiganaStatus.available}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-honey bg-cream/70 px-3 py-2 text-xs text-charcoal dark:border-honey/40 dark:bg-honey/15 dark:text-honey">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-coral dark:text-honey" />
+            <span className="leading-relaxed">{t("transcript.furiganaNeedDict")}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowModelModal(true)}
+            className="shrink-0 rounded-md bg-mint px-2.5 py-1 text-[11px] font-semibold text-black transition hover:bg-mint/85 active:scale-95"
+          >
+            {t("transcript.furiganaDownloadBtn")}
+          </button>
+        </div>
+      </AnimatedCollapse>
 
       {/* Transcript virtual list */}
       <div className="relative flex-1 overflow-hidden">
@@ -1650,6 +1766,29 @@ export const TranscriptPanel: React.FC = () => {
                               {t("transcript.save")}
                             </button>
                           </div>
+                        </div>
+                      ) : showFurigana && furiganaMap[seg.segment_index] ? (
+                        <div
+                          className="text-sm leading-[2.15] text-black dark:text-white"
+                          onDoubleClick={() => {
+                            setEditingIndex(seg.segment_index);
+                            setEditText(seg.text);
+                          }}
+                        >
+                          <RubyText
+                            text={seg.text}
+                            rubyTokens={furiganaMap[seg.segment_index]}
+                            words={seg.words}
+                            isActive={isActive}
+                            currentTime={currentTime}
+                            onWordClick={(timeSec) => requestSeek(timeSec)}
+                            wordTitle={(timeSec) =>
+                              t("transcript.jumpToWordTitle", {
+                                time: formatTime(timeSec),
+                              })
+                            }
+                            variant="transcript"
+                          />
                         </div>
                       ) : seg.words.length > 0 &&
                         !seg.words.some((w) => w.word.includes("\uFFFD")) ? (

@@ -14,11 +14,13 @@ import type {
   CachedTranscriptMeta,
   DecodedAudioInfo,
   ExportFormat,
+  FuriganaStatusDto,
   ModelDownloadProgressEvent,
   ModelsDirApplyResult,
   ModelsOverview,
   OpenedMedia,
   RecentVideo,
+  RubyToken,
   TranscribeRequest,
   TranscriptSegment,
 } from "../types";
@@ -227,6 +229,12 @@ export const api = {
       title,
       segments,
     }),
+
+  annotateJapaneseFurigana: (texts: string[]) =>
+    invoke<RubyToken[][]>("annotate_japanese_furigana", { texts }),
+
+  getFuriganaStatus: () =>
+    invoke<FuriganaStatusDto>("get_furigana_status"),
 };
 
 export const events = {

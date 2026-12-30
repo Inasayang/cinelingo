@@ -97,10 +97,9 @@ export const ja: Record<TranslationKey, string> = {
   "models.catLargeShort": "大型",
   "models.catLargeSub":
     "約 870 MB–1.1 GB · 最高精度、長文や強いアクセント・高精度重視に最適",
-  "models.catVad": "音声区間検出 (VAD)",
-  "models.catVadShort": "VAD",
-  "models.catVadSub":
-    "各エンジン共通の音声区間検出により、文区切りの自然さを向上し無音幻覚を抑制",
+  "models.catVad": "補助モデル・辞書 (VAD / ふりがな)",
+  "models.catVadShort": "VAD・辞書",
+  "models.catVadSub": "Silero 音声区間検出と Vibrato 日本語ふりがな辞書",
   "models.readyBadge": "準備完了 ({size})",
   "models.suitableLanguages": "対応言語：{languages}",
   "models.sizeLabel": "サイズ：{size}",
@@ -225,6 +224,12 @@ export const ja: Record<TranslationKey, string> = {
   "transcript.expandPanel": "認識パネルを展開",
   "transcript.panelCollapsedCount": "{count} 文",
   "transcript.deleteBtn": "削除",
+  "transcript.furigana": "ふりがな",
+  "transcript.furiganaOnTitle": "ふりがな表示 ON（クリックで OFF）",
+  "transcript.furiganaOffTitle": "漢字にふりがなを表示する",
+  "transcript.furiganaNeedDict":
+    "ふりがな用辞書（Vibrato UniDic / IPADIC）が未ダウンロードです。モデル管理からダウンロードしてください。",
+  "transcript.furiganaDownloadBtn": "辞書をダウンロード",
 
   // Language options (full & short)
   "lang.auto": "自動検出 (Auto)",

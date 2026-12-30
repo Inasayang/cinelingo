@@ -3,10 +3,12 @@ import type {
   AudioCacheDirInfo,
   CachedTranscriptMeta,
   DecodedAudioInfo,
+  FuriganaStatusDto,
   ModelDownloadProgressEvent,
   ModelsOverview,
   OpenedMedia,
   RecentVideo,
+  RubyToken,
   SubtitleOverlayMode,
   ThemeMode,
   TranscriptSegment,
@@ -16,6 +18,7 @@ import type {
 const THEME_STORAGE_KEY = "cinelingo_theme";
 const LOCALE_STORAGE_KEY = "cinelingo_locale";
 const FONT_STORAGE_KEY = "cinelingo_font_family";
+const FURIGANA_STORAGE_KEY = "cinelingo_show_furigana";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -68,6 +71,16 @@ export function readInitialFontFamily(): string {
     // Ignore storage access errors in restricted environments
   }
   return "";
+}
+
+export function readInitialShowFurigana(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(FURIGANA_STORAGE_KEY) === "true";
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return false;
 }
 
 export function applyThemeToDom(theme: ThemeMode): void {
@@ -159,6 +172,11 @@ interface AppStoreState {
   abLoop: { a: number | null; b: number | null };
   subtitleOverlayMode: SubtitleOverlayMode;
 
+  // Japanese Furigana
+  showFurigana: boolean;
+  furiganaMap: Record<number, RubyToken[]>;
+  furiganaStatus: FuriganaStatusDto | null;
+
   // Audio decode cache (decoupled from ASR)
   decodedAudio: DecodedAudioInfo | null;
   decodeTaskId: string | null;
@@ -218,6 +236,12 @@ interface AppStoreState {
   setShadowingPauseSec: (sec: number) => void;
   setAbLoop: (ab: { a: number | null; b: number | null }) => void;
   setSubtitleOverlayMode: (mode: SubtitleOverlayMode) => void;
+
+  setShowFurigana: (show: boolean) => void;
+  setFuriganaMap: (map: Record<number, RubyToken[]>) => void;
+  patchFuriganaForSegment: (segmentIndex: number, tokens: RubyToken[]) => void;
+  clearFuriganaMap: () => void;
+  setFuriganaStatus: (status: FuriganaStatusDto | null) => void;
 
   setSelectedModelId: (id: string) => void;
   setSelectedLanguage: (lang: string) => void;
@@ -286,6 +310,10 @@ export const useAppStore = create<AppStoreState>((set) => ({
   shadowingPauseSec: 0,
   abLoop: { a: null, b: null },
   subtitleOverlayMode: "show",
+
+  showFurigana: readInitialShowFurigana(),
+  furiganaMap: {},
+  furiganaStatus: null,
 
   decodedAudio: null,
   decodeTaskId: null,
@@ -361,6 +389,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
       decodeProgress: 0,
       decodeError: null,
       segments: [],
+      furiganaMap: {},
       asrStage: "idle",
       asrMessage: "",
       asrProgress: 0,
@@ -389,6 +418,27 @@ export const useAppStore = create<AppStoreState>((set) => ({
   setShadowingPauseSec: (shadowingPauseSec) => set({ shadowingPauseSec }),
   setAbLoop: (abLoop) => set({ abLoop }),
   setSubtitleOverlayMode: (subtitleOverlayMode) => set({ subtitleOverlayMode }),
+
+  setShowFurigana: (showFurigana) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(FURIGANA_STORAGE_KEY, String(showFurigana));
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ showFurigana });
+  },
+  setFuriganaMap: (furiganaMap) => set({ furiganaMap }),
+  patchFuriganaForSegment: (segmentIndex, tokens) =>
+    set((s) => ({
+      furiganaMap: {
+        ...s.furiganaMap,
+        [segmentIndex]: tokens,
+      },
+    })),
+  clearFuriganaMap: () => set({ furiganaMap: {} }),
+  setFuriganaStatus: (furiganaStatus) => set({ furiganaStatus }),
 
   setSelectedModelId: (selectedModelId) => set({ selectedModelId }),
   setSelectedLanguage: (selectedLanguage) => set({ selectedLanguage }),
@@ -465,6 +515,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
     set({
       activeTaskId: taskId,
       segments: [],
+      furiganaMap: {},
       asrStage: "starting",
       asrMessage: "正在初始化识别任务...",
       asrProgress: 0.02,
@@ -528,6 +579,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   applyCachedTranscript: (segments, meta) =>
     set({
       segments,
+      furiganaMap: {},
       activeCachedMeta: meta,
       asrStage: "done",
       asrMessage: "已从本地缓存加载",
@@ -541,6 +593,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   clearTranscriptForUncached: () =>
     set({
       segments: [],
+      furiganaMap: {},
       activeCachedMeta: null,
       asrStage: "idle",
       asrMessage: "",

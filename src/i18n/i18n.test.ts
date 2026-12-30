@@ -28,6 +28,8 @@ const ALL_BUILTIN_MODEL_IDS = [
   "qwen3-asr-0.6b-int8",
   "whisper-large-v3-q5_0",
   "silero-vad",
+  "vibrato-unidic",
+  "vibrato-ipadic",
 ] as const;
 
 describe("i18n locale dictionaries", () => {
@@ -213,7 +215,7 @@ describe("localizeBackendStatus", () => {
 });
 
 describe("getLocalizedModelMeta", () => {
-  test("provides localized metadata for all 12 built-in models in en and ja", () => {
+  test("provides localized metadata for all 14 built-in models in en and ja", () => {
     for (const id of ALL_BUILTIN_MODEL_IDS) {
       const zhStub = {
         id,
@@ -222,7 +224,7 @@ describe("getLocalizedModelMeta", () => {
         short_lang_hint: "中文提示",
         recommended_for: "中文推荐",
         gpu_support:
-          id === "silero-vad"
+          id === "silero-vad" || id.startsWith("vibrato-")
             ? "CPU 极轻"
             : id.startsWith("tinyasr-")
               ? "CPU (SIMD 极速)"
@@ -251,7 +253,7 @@ describe("getLocalizedModelMeta", () => {
       expect(jaMeta.short_lang_hint).not.toBe(zhStub.short_lang_hint);
       expect(jaMeta.recommended_for).not.toBe(zhStub.recommended_for);
 
-      if (id === "silero-vad") {
+      if (id === "silero-vad" || id.startsWith("vibrato-")) {
         expect(enMeta.gpu_support).toBe("Ultra-light CPU");
         expect(jaMeta.gpu_support).toBe("超軽量 CPU");
       } else if (id.startsWith("tinyasr-")) {

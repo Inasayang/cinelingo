@@ -180,11 +180,16 @@ export const ModelManagerModal: React.FC = () => {
         m.engine === "tiny-asr");
     const disabledWhisper = m.engine === "whisper-rs" && !(overview?.whisper_compiled ?? false);
 
-    const engineBadge = m.is_vad
+    const engineBadge = m.id.startsWith("vibrato-")
       ? {
-          label: "Silero VAD",
+          label: "Vibrato Dict",
           cls: "bg-cream/80 text-charcoal dark:bg-honey/15 dark:text-honey",
         }
+      : m.is_vad
+        ? {
+            label: "Silero VAD",
+            cls: "bg-cream/80 text-charcoal dark:bg-honey/15 dark:text-honey",
+          }
       : m.engine === "sensevoice-small"
         ? {
             label: "SenseVoice ONNX",

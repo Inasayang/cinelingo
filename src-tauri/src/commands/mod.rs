@@ -3,6 +3,7 @@ use crate::{
     db::{compute_file_hash, CachedTranscriptMeta, Database, DecodedAudioInfo, RecentVideo},
     media::{audio_cache::AudioCacheManager, range_server::MediaServerState},
     models::{ModelDownloader, ModelRegistry, ModelStatusDto},
+    nlp::furigana::{FuriganaEngine, FuriganaStatusDto, RubyToken},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::Arc};
@@ -17,6 +18,7 @@ pub struct AppState {
     pub downloader: Arc<ModelDownloader>,
     pub audio_cache: Arc<AudioCacheManager>,
     pub asr: Arc<AsrManager>,
+    pub furigana: Arc<FuriganaEngine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -577,6 +579,24 @@ pub fn export_transcript(
         _ => format_txt(&segments),
     };
     fs::write(&save_path, content).map_err(|e| format!("写入导出文件失败: {e}"))
+}
+
+#[tauri::command]
+pub fn get_furigana_status(state: State<'_, AppState>) -> FuriganaStatusDto {
+    state.furigana.status(&state.registry)
+}
+
+#[tauri::command]
+pub async fn annotate_japanese_furigana(
+    texts: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Vec<RubyToken>>, String> {
+    let furigana = Arc::clone(&state.furigana);
+    let registry = Arc::clone(&state.registry);
+    tauri::async_runtime::spawn_blocking(move || furigana.annotate_batch(&registry, &texts))
+        .await
+        .map_err(|e| format!("日语振假名标注任务失败: {e}"))?
+        .map_err(|e| e.to_string())
 }
 
 fn format_srt_time(sec: f64) -> String {

@@ -176,13 +176,27 @@ async fn download_model_files(
             continue;
         }
 
-        let part_path = PathBuf::from(format!("{}.part", final_path.display()));
+        let url = if file_spec.hf_path.starts_with("https://")
+            || file_spec.hf_path.starts_with("http://")
+        {
+            file_spec.hf_path.clone()
+        } else {
+            registry.build_download_url(file_spec)
+        };
+        let url_without_query = url.split('?').next().unwrap_or(&url);
+        let needs_tar_xz_extract = url_without_query.ends_with(".tar.xz")
+            && !file_spec.filename.ends_with(".tar.xz");
+
+        let part_path = if needs_tar_xz_extract {
+            PathBuf::from(format!("{}.tar.xz.part", final_path.display()))
+        } else {
+            PathBuf::from(format!("{}.part", final_path.display()))
+        };
         let existing_len = fs::metadata(&part_path)
             .await
             .map(|m| m.len())
             .unwrap_or(0);
 
-        let url = registry.build_download_url(file_spec);
         let mut req = client.get(&url);
         if existing_len > 0 {
             req = req.header(RANGE, format!("bytes={existing_len}-"));
@@ -270,10 +284,24 @@ async fn download_model_files(
         file.flush().await?;
         drop(file);
 
-        if final_path.exists() {
-            let _ = fs::remove_file(&final_path).await;
+        if needs_tar_xz_extract {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(anyhow!("已取消下载"));
+            }
+            let archive_clone = part_path.clone();
+            let final_clone = final_path.clone();
+            let target_filename = file_spec.filename.clone();
+            tokio::task::spawn_blocking(move || {
+                extract_file_from_tar_xz(&archive_clone, &final_clone, &target_filename)
+            })
+            .await
+            .map_err(|e| anyhow!("解压 .tar.xz 归档任务失败: {e}"))??;
+        } else {
+            if final_path.exists() {
+                let _ = fs::remove_file(&final_path).await;
+            }
+            fs::rename(&part_path, &final_path).await?;
         }
-        fs::rename(&part_path, &final_path).await?;
     }
 
     // For Qwen3-ASR, also ensure sherpa-onnx Windows runtime DLLs are installed in isolated folder
@@ -484,13 +512,153 @@ async fn ensure_sherpa_runtime(
     Ok(())
 }
 
+fn extract_file_from_tar_xz(
+    archive_path: &std::path::Path,
+    final_path: &std::path::Path,
+    target_filename: &str,
+) -> Result<()> {
+    use std::io::Write as _;
+
+    let target_basename = std::path::Path::new(target_filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(target_filename);
+
+    let mut input = std::io::BufReader::new(
+        std::fs::File::open(archive_path)
+            .with_context(|| format!("打开归档文件失败: {}", archive_path.display()))?,
+    );
+    let mut tar_bytes = Vec::new();
+    if let Err(e) = lzma_rs::xz_decompress(&mut input, &mut tar_bytes) {
+        drop(input);
+        let _ = std::fs::remove_file(archive_path);
+        return Err(anyhow!("解压 .tar.xz 归档失败: {e}"));
+    }
+    drop(input);
+
+    let mut archive = tar::Archive::new(std::io::Cursor::new(tar_bytes));
+    let extract_part_path = PathBuf::from(format!("{}.part", final_path.display()));
+    let mut found = false;
+
+    for entry in archive.entries().context("读取 tar 归档条目失败")? {
+        let mut entry = entry.context("解析 tar 归档条目失败")?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let entry_path = entry.path().context("读取 tar 条目路径失败")?.into_owned();
+        let entry_name = entry_path.file_name().and_then(|n| n.to_str());
+        if entry_name != Some(target_basename) {
+            continue;
+        }
+
+        let copy_res = (|| -> Result<u64> {
+            let mut out = std::fs::File::create(&extract_part_path).with_context(|| {
+                format!("创建解压临时文件失败: {}", extract_part_path.display())
+            })?;
+            let written = std::io::copy(&mut entry, &mut out)
+                .context("写入解压目标文件失败")?;
+            out.flush()?;
+            Ok(written)
+        })();
+
+        let written = match copy_res {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&extract_part_path);
+                return Err(e);
+            }
+        };
+
+        let actual_len = std::fs::metadata(&extract_part_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if written == 0 || actual_len == 0 {
+            let _ = std::fs::remove_file(&extract_part_path);
+            return Err(anyhow!("从归档解压出的文件 `{target_filename}` 为空"));
+        }
+
+        if final_path.exists() {
+            if let Err(e) = std::fs::remove_file(final_path) {
+                let _ = std::fs::remove_file(&extract_part_path);
+                return Err(e).with_context(|| {
+                    format!("无法替换已有文件 `{}`", final_path.display())
+                });
+            }
+        }
+        if let Err(e) = std::fs::rename(&extract_part_path, final_path) {
+            let _ = std::fs::remove_file(&extract_part_path);
+            return Err(e).with_context(|| {
+                format!("原子重命名解压文件 `{}` 失败", final_path.display())
+            });
+        }
+
+        found = true;
+        break;
+    }
+
+    let _ = std::fs::remove_file(archive_path);
+
+    if !found {
+        return Err(anyhow!(
+            "归档 `{}` 中未找到目标文件 `{target_filename}`",
+            archive_path.display()
+        ));
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn test_reqwest_client_builds_without_panic() {
         let client = reqwest::Client::builder()
             .user_agent("CineLingo/0.1.0")
             .build();
         assert!(client.is_ok(), "reqwest client failed to build: {:?}", client.err());
+    }
+
+    #[test]
+    fn test_extract_file_from_tar_xz() {
+        let base_tmp = std::env::temp_dir().join(format!(
+            "cinelingo_tar_xz_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&base_tmp).unwrap();
+
+        let payload = b"mock-vibrato-system-dic-zst-bytes";
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_buf);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_cksum();
+            builder
+                .append_data(
+                    &mut header,
+                    "unidic-cwj-3_1_1+compact/system.dic.zst",
+                    &payload[..],
+                )
+                .unwrap();
+            builder.finish().unwrap();
+        }
+
+        let final_path = base_tmp.join("system.dic.zst");
+        let archive_path = PathBuf::from(format!("{}.tar.xz.part", final_path.display()));
+        {
+            let mut xz_out = std::fs::File::create(&archive_path).unwrap();
+            let mut tar_reader = std::io::Cursor::new(tar_buf);
+            lzma_rs::xz_compress(&mut tar_reader, &mut xz_out).unwrap();
+        }
+
+        extract_file_from_tar_xz(&archive_path, &final_path, "system.dic.zst").unwrap();
+
+        assert!(!archive_path.exists(), "temp .tar.xz.part should be removed");
+        assert!(final_path.exists(), "extracted system.dic.zst should exist");
+        assert_eq!(std::fs::read(&final_path).unwrap(), payload);
+
+        let _ = std::fs::remove_dir_all(&base_tmp);
     }
 }

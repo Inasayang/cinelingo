@@ -152,6 +152,20 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
         "Shared high-precision voice activity detector that improves natural sentence segmentation and suppresses silence hallucinations (falls back to energy VAD if not downloaded).",
       recommended_for: "Strongly recommended · Universal segmentation boost",
     },
+    "vibrato-unidic": {
+      supported_languages: "Japanese (日本語)",
+      short_lang_hint: "Japanese Furigana · High-Acc",
+      description:
+        "High-precision NINJAL UniDic dictionary for the pure-Rust Vibrato morphological analyzer, providing accurate context-aware kanji readings (furigana) for modern Japanese, idioms, and proper nouns.",
+      recommended_for: "Recommended · Highest Japanese furigana accuracy",
+    },
+    "vibrato-ipadic": {
+      supported_languages: "Japanese (日本語)",
+      short_lang_hint: "Japanese Furigana · Compact",
+      description:
+        "Compact MeCab IPADIC dictionary for the pure-Rust Vibrato morphological analyzer, offering fast startup and low disk/RAM usage for Japanese kanji furigana.",
+      recommended_for: "Lightweight option · Low disk & memory usage",
+    },
   },
   ja: {
     "tinyasr-en-int4": {
@@ -239,6 +253,20 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
       description:
         "全エンジン共通の高精度音声区間検出（VAD）モデル。自然な文区切りを向上し無音時の幻覚を抑制します（未ダウンロード時はエネルギー検出へ自動フォールバック）。",
       recommended_for: "強く推奨 · 汎用文区切り強化",
+    },
+    "vibrato-unidic": {
+      supported_languages: "日本語",
+      short_lang_hint: "日本語ふりがな · 高精度",
+      description:
+        "純 Rust 形態素解析器 Vibrato 向けの高精度 UniDic 辞書。現代日本語・慣用表現・固有名詞の文脈に応じた正確な漢字読み（ふりがな）を生成します。",
+      recommended_for: "推奨 · 最高精度の日本語ふりがな表示",
+    },
+    "vibrato-ipadic": {
+      supported_languages: "日本語",
+      short_lang_hint: "日本語ふりがな · 軽量",
+      description:
+        "純 Rust 形態素解析器 Vibrato 向けの軽量 MeCab IPADIC 辞書。高速起動・省容量で日本語漢字のふりがな表示に対応します。",
+      recommended_for: "軽量版 · 省容量・低メモリ環境向け",
     },
   },
 };

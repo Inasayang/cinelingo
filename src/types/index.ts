@@ -12,6 +12,20 @@ export interface WordTimestamp {
   end: number;
 }
 
+export interface RubyToken {
+  text: string;
+  reading?: string | null;
+  char_start: number;
+  char_end: number;
+}
+
+export interface FuriganaStatusDto {
+  available: boolean;
+  active_dict_id?: string | null;
+  active_dict_name?: string | null;
+  installed_dicts: string[];
+}
+
 export interface TranscriptSegment {
   id: number;
   segment_index: number;

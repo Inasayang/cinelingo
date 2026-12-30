@@ -452,7 +452,7 @@ impl ModelRegistry {
                 }],
                 entry_file: "ggml-large-v3-q5_0.bin".into(),
             },
-            // --- 辅助断句组件 (VAD) ---
+            // --- VAD 与词典组件 (VAD & Dictionaries) ---
             ModelInfo {
                 id: "silero-vad".into(),
                 name: "Silero VAD (语音断句模型)".into(),
@@ -474,6 +474,50 @@ impl ModelRegistry {
                     hf_path: "onnx/model.onnx".into(),
                 }],
                 entry_file: "silero_vad.onnx".into(),
+            },
+            ModelInfo {
+                id: "vibrato-unidic".into(),
+                name: "Vibrato UniDic 日语振假名词典 (高精度)".into(),
+                engine: AsrEngineKind::SensevoiceSmall,
+                category: ModelCategory::Vad,
+                precision: "UniDic".into(),
+                is_vad: true,
+                gpu_support: "CPU 极轻".into(),
+                supported_languages: "日语汉字振假名（97–98.5% 准确率）".into(),
+                short_lang_hint: "日语振假名 · 高精".into(),
+                default_language_hint: Some("ja".into()),
+                description: "日本国立国语研究所 UniDic (CWJ 3.1.1 Compact) 现代日语形态素词典，支持离线高准确度汉字振假名与送假名剥离（下载后自动解压 system.dic.zst）。".into(),
+                size_label: "~24 MB".into(),
+                ram_hint: "~180 MB".into(),
+                recommended_for: "日语精听振假名主力推荐 · 现代口语/复合词最准".into(),
+                files: vec![ModelFileSpec {
+                    filename: "system.dic.zst".into(),
+                    hf_repo: "daac-tools/vibrato".into(),
+                    hf_path: "https://github.com/daac-tools/vibrato/releases/download/v0.5.0/unidic-cwj-3_1_1%2Bcompact.tar.xz".into(),
+                }],
+                entry_file: "system.dic.zst".into(),
+            },
+            ModelInfo {
+                id: "vibrato-ipadic".into(),
+                name: "Vibrato IPADIC 日语振假名词典 (轻量)".into(),
+                engine: AsrEngineKind::SensevoiceSmall,
+                category: ModelCategory::Vad,
+                precision: "IPADIC".into(),
+                is_vad: true,
+                gpu_support: "CPU 极轻".into(),
+                supported_languages: "日语汉字振假名（95–97% 准确率）".into(),
+                short_lang_hint: "日语振假名 · 轻量".into(),
+                default_language_hint: Some("ja".into()),
+                description: "经典 MeCab IPADIC 轻量日语形态素词典，仅 7.7 MB，低内存占用且加载极快（下载后自动解压 system.dic.zst）。".into(),
+                size_label: "~7.7 MB".into(),
+                ram_hint: "~60 MB".into(),
+                recommended_for: "轻量化日语振假名 · 低内存/快速下载".into(),
+                files: vec![ModelFileSpec {
+                    filename: "system.dic.zst".into(),
+                    hf_repo: "daac-tools/vibrato".into(),
+                    hf_path: "https://github.com/daac-tools/vibrato/releases/download/v0.5.0/ipadic-mecab-2_7_0.tar.xz".into(),
+                }],
+                entry_file: "system.dic.zst".into(),
             },
         ];
 
@@ -595,6 +639,9 @@ impl ModelRegistry {
     }
 
     pub fn build_download_url(&self, spec: &ModelFileSpec) -> String {
+        if spec.hf_path.starts_with("https://") || spec.hf_path.starts_with("http://") {
+            return spec.hf_path.clone();
+        }
         format!(
             "https://huggingface.co/{}/resolve/main/{}",
             spec.hf_repo, spec.hf_path
@@ -1069,6 +1116,43 @@ mod tests {
         assert!(registry.has_default_dir_legacy_models());
         fs::remove_dir_all(&vad_src).unwrap();
         assert!(!registry.has_default_dir_legacy_models());
+
+        drop(registry);
+        drop(db);
+        let _ = fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn test_vibrato_dictionaries_registered_with_direct_urls() {
+        let base_tmp = std::env::temp_dir().join(format!(
+            "cinelingo_vibrato_registry_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let db_path = base_tmp.join("test.db");
+        let default_dir = base_tmp.join("default_models");
+        let runtime_dir = base_tmp.join("sherpa_runtime");
+
+        let db = Arc::new(Database::open(&db_path).unwrap());
+        let registry =
+            ModelRegistry::new(default_dir, runtime_dir, Arc::clone(&db)).unwrap();
+
+        let unidic = registry.get_model("vibrato-unidic").expect("vibrato-unidic missing");
+        assert_eq!(unidic.category, ModelCategory::Vad);
+        assert!(unidic.is_vad);
+        assert_eq!(unidic.entry_file, "system.dic.zst");
+        assert_eq!(
+            registry.build_download_url(&unidic.files[0]),
+            "https://github.com/daac-tools/vibrato/releases/download/v0.5.0/unidic-cwj-3_1_1%2Bcompact.tar.xz"
+        );
+
+        let ipadic = registry.get_model("vibrato-ipadic").expect("vibrato-ipadic missing");
+        assert_eq!(ipadic.category, ModelCategory::Vad);
+        assert!(ipadic.is_vad);
+        assert_eq!(ipadic.entry_file, "system.dic.zst");
+        assert_eq!(
+            registry.build_download_url(&ipadic.files[0]),
+            "https://github.com/daac-tools/vibrato/releases/download/v0.5.0/ipadic-mecab-2_7_0.tar.xz"
+        );
 
         drop(registry);
         drop(db);
