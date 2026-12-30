@@ -22,6 +22,20 @@
 
 ---
 
+## 核心特性
+
+- **纯 Rust 本地播放与两步解耦管线（零 Python / 零 FFmpeg）**：内置 Axum HTTP `206 Partial Content` 流式服务实现大视频秒级拖动；将 **Step 1（音频解码 → 持久化 16 kHz WAV 缓存）** 与 **Step 2（Silero VAD + 离线 ASR）** 彻底解耦，切换模型或重试零重复解码。
+- **5 套离线 ASR 引擎（11 个内置语音模型 + VAD）**：
+  - **TinyASR（`tinyasr`，CPU SIMD）**：超轻量 INT4 包，内置 **英语+（~33 MB）**、**中文（~37 MB）**、**日语（~39 MB）**
+  - **SenseVoice-Small（INT8，DirectML GPU）** · **Parakeet TDT 0.6B v3（DirectML GPU）**
+  - **Whisper（`whisper-rs`，CUDA / Vulkan / CPU）**：涵盖 Small、Large-v3-Turbo、Kotoba-Whisper v2.0（日语专精）、Large-v3
+  - **Qwen3-ASR-0.6B（INT8）**：隔离目录动态加载 `sherpa-onnx` 运行库
+- **日语汉字振假名（振り仮名）**：基于纯 Rust **Vibrato** 形态素分析引擎，在「模型管理 → VAD 与词典」按需下载 **UniDic（~24 MB，推荐）** 或 **IPADIC（~7.7 MB）** 词典；自动剥离送假名、智能防误伤中文，在字幕列表与视频悬浮字幕同步显示 `<ruby>`，同时保留逐词高亮与点击跳转。
+- **交互式精听工作台**：虚拟滚动与精准自动跟随、可收缩两步 ASR 控制栏、分片级暂停/继续与 GPU 负载动态限流（`100%/75%/50%/25%`）、按「模型 + 语言」独立缓存与快捷切换/删除、行内编辑/笔记/书签，支持导出 `.srt` / `.vtt` / `.txt` / `.md`。
+- **统一设置中心与克制现代 UI**：深浅双主题、中/英/日三语界面、支持搜索与实时预览的系统字体选择器（虚拟滚动）、模型与 `audio-cache` 自定义路径及安全跨盘迁移，采用 Liquid Glass 液态玻璃与弹簧交互动效。
+
+---
+
 ## 快速开始（源码构建）
 
 ### 环境要求（Windows 10 / 11）
@@ -74,8 +88,8 @@ bun run tauri build
 ```text
 %APPDATA%\com.cinelingo.app\
 ├── cinelingo.db        # SQLite 数据库（设置、播放记录、字幕缓存、书签与笔记、音频缓存索引）
-├── audio-cache\        # 解码后的 16 kHz 单声道 PCM16 WAV 缓存
-├── models\             # 默认模型目录（可在「模型管理」中自定义至任意磁盘路径）
+├── audio-cache\        # 解码后的 16 kHz 单声道 PCM16 WAV 缓存（可在「设置」中自定义与跨盘迁移）
+├── models\             # 默认模型与词典目录（可在「设置 / 模型管理」中自定义至任意磁盘路径并迁移）
 └── sherpa-runtime\     # Qwen3-ASR 专用隔离运行库目录
 ```
 

@@ -102,6 +102,8 @@ pub fn run() {
             commands::export_transcript,
             commands::get_furigana_status,
             commands::annotate_japanese_furigana,
+            commands::list_mp4_subtitle_tracks,
+            commands::extract_mp4_subtitle_track,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CineLingo");

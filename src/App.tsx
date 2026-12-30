@@ -43,6 +43,7 @@ export const App: React.FC = () => {
   const setRecentVideos = useAppStore((s) => s.setRecentVideos);
   const setModelsOverview = useAppStore((s) => s.setModelsOverview);
   const setAudioCacheDirInfo = useAppStore((s) => s.setAudioCacheDirInfo);
+  const setEmbeddedSubtitleTracks = useAppStore((s) => s.setEmbeddedSubtitleTracks);
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
@@ -113,8 +114,22 @@ export const App: React.FC = () => {
       }
       const recents = await api.getRecentVideos().catch(() => []);
       setRecentVideos(recents);
+      void api
+        .listMp4SubtitleTracks(filePath)
+        .then((tracks) => {
+          if (useAppStore.getState().media?.file_hash === opened.file_hash) {
+            setEmbeddedSubtitleTracks(tracks);
+          }
+        })
+        .catch(() => {});
     },
-    [setMedia, setRecentVideos, setSelectedLanguage, setSelectedModelId]
+    [
+      setEmbeddedSubtitleTracks,
+      setMedia,
+      setRecentVideos,
+      setSelectedLanguage,
+      setSelectedModelId,
+    ]
   );
 
   const handleOpenFileDialog = useCallback(async () => {

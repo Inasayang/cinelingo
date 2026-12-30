@@ -181,6 +181,73 @@ fn annotate_sentence(
     text: &str,
     is_unidic: bool,
 ) -> Vec<RubyToken> {
+    annotate_multiline_with(text, |line, base_char_offset| {
+        annotate_span(worker, line, is_unidic, base_char_offset)
+    })
+}
+
+/// Splits multi-line sentences on `'\n'` (preserving exact `'\n'` tokens and character offsets).
+///
+/// When a multi-line sentence contains at least one line with Hiragana/Katakana (e.g. a Japanese
+/// line in a bilingual subtitle), any other line containing no Hiragana/Katakana (e.g. a Chinese
+/// translation line) is emitted as a single plain `RubyToken` without invoking Vibrato.
+fn annotate_multiline_with<F>(text: &str, mut annotate_line: F) -> Vec<RubyToken>
+where
+    F: FnMut(&str, usize) -> Vec<RubyToken>,
+{
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    if !text.contains('\n') {
+        return annotate_line(text, 0);
+    }
+
+    let lines: Vec<&str> = text.split('\n').collect();
+    let any_line_has_kana = lines.iter().any(|line| line.chars().any(is_kana));
+    let mut tokens: Vec<RubyToken> = Vec::new();
+    let mut char_offset = 0usize;
+
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            tokens.push(RubyToken {
+                text: "\n".to_string(),
+                reading: None,
+                char_start: char_offset,
+                char_end: char_offset + 1,
+            });
+            char_offset += 1;
+        }
+
+        let line_char_len = line.chars().count();
+        if line_char_len == 0 {
+            continue;
+        }
+
+        let line_has_kana = line.chars().any(is_kana);
+        if any_line_has_kana && !line_has_kana {
+            tokens.push(RubyToken {
+                text: (*line).to_string(),
+                reading: None,
+                char_start: char_offset,
+                char_end: char_offset + line_char_len,
+            });
+        } else {
+            tokens.extend(annotate_line(line, char_offset));
+        }
+
+        char_offset += line_char_len;
+    }
+
+    tokens
+}
+
+fn annotate_span(
+    worker: &mut vibrato::tokenizer::worker::Worker<'_>,
+    text: &str,
+    is_unidic: bool,
+    base_char_offset: usize,
+) -> Vec<RubyToken> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -199,14 +266,14 @@ fn annotate_sentence(
             tokens.push(RubyToken {
                 text: gap,
                 reading: None,
-                char_start: cursor,
-                char_end: range.start,
+                char_start: base_char_offset + cursor,
+                char_end: base_char_offset + range.start,
             });
         }
 
         let surface = token.surface();
         let feature = token.feature();
-        let char_start = range.start;
+        let char_start = base_char_offset + range.start;
 
         if let Some(katakana_reading) = extract_reading(feature, is_unidic) {
             let hiragana_reading = katakana_to_hiragana(&katakana_reading);
@@ -230,8 +297,8 @@ fn annotate_sentence(
         tokens.push(RubyToken {
             text: tail,
             reading: None,
-            char_start: cursor,
-            char_end: text_chars.len(),
+            char_start: base_char_offset + cursor,
+            char_end: base_char_offset + text_chars.len(),
         });
     }
 
@@ -840,5 +907,84 @@ mod tests {
             reconstructed.push_str(&tok.text);
         }
         assert_eq!(reconstructed, sentence);
+    }
+
+    #[test]
+    fn bilingual_multiline_skips_chinese_line_and_preserves_newline_offsets() {
+        let mut invoked_lines: Vec<String> = Vec::new();
+        let sentence = "食べる\n吃东西";
+        let tokens = annotate_multiline_with(sentence, |line, offset| {
+            invoked_lines.push(line.to_string());
+            align_okurigana(line, "たべる", offset)
+        });
+
+        assert_eq!(invoked_lines, vec!["食べる".to_string()]);
+        assert_eq!(
+            tokens,
+            vec![
+                RubyToken {
+                    text: "食".into(),
+                    reading: Some("た".into()),
+                    char_start: 0,
+                    char_end: 1,
+                },
+                RubyToken {
+                    text: "べる".into(),
+                    reading: None,
+                    char_start: 1,
+                    char_end: 3,
+                },
+                RubyToken {
+                    text: "\n".into(),
+                    reading: None,
+                    char_start: 3,
+                    char_end: 4,
+                },
+                RubyToken {
+                    text: "吃东西".into(),
+                    reading: None,
+                    char_start: 4,
+                    char_end: 7,
+                },
+            ]
+        );
+
+        // Also verify reversed order (Chinese line first, Japanese kana line second).
+        let mut invoked_reversed: Vec<String> = Vec::new();
+        let reversed = "早上好\nおはようございます";
+        let reversed_tokens = annotate_multiline_with(reversed, |line, offset| {
+            invoked_reversed.push(line.to_string());
+            vec![RubyToken {
+                text: line.to_string(),
+                reading: None,
+                char_start: offset,
+                char_end: offset + line.chars().count(),
+            }]
+        });
+
+        assert_eq!(invoked_reversed, vec!["おはようございます".to_string()]);
+        assert_eq!(
+            reversed_tokens,
+            vec![
+                RubyToken {
+                    text: "早上好".into(),
+                    reading: None,
+                    char_start: 0,
+                    char_end: 3,
+                },
+                RubyToken {
+                    text: "\n".into(),
+                    reading: None,
+                    char_start: 3,
+                    char_end: 4,
+                },
+                RubyToken {
+                    text: "おはようございます".into(),
+                    reading: None,
+                    char_start: 4,
+                    char_end: 13,
+                },
+            ]
+        );
     }
 }

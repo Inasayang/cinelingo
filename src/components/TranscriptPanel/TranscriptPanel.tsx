@@ -23,6 +23,7 @@ import {
   Sparkles,
   Square,
   StickyNote,
+  Subtitles,
   Trash2,
   X,
   Zap,
@@ -111,6 +112,7 @@ export const TranscriptPanel: React.FC = () => {
   const showFurigana = useAppStore((s) => s.showFurigana);
   const furiganaMap = useAppStore((s) => s.furiganaMap);
   const furiganaStatus = useAppStore((s) => s.furiganaStatus);
+  const embeddedSubtitleTracks = useAppStore((s) => s.embeddedSubtitleTracks);
 
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
@@ -142,6 +144,10 @@ export const TranscriptPanel: React.FC = () => {
   const [noteDraft, setNoteDraft] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [selectedEmbeddedPrimary, setSelectedEmbeddedPrimary] = useState<number>(0);
+  const [selectedEmbeddedSecondary, setSelectedEmbeddedSecondary] = useState<number>(-1);
+  const [extractingEmbedded, setExtractingEmbedded] = useState(false);
+  const [embeddedError, setEmbeddedError] = useState<string | null>(null);
   const [asrPanelCollapsed, setAsrPanelCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem("cinelingo_asr_panel_collapsed") === "true";
@@ -179,6 +185,62 @@ export const TranscriptPanel: React.FC = () => {
     }
     return map;
   }, [asrModels]);
+
+  const formatCachedModelLabel = (modelId: string): string => {
+    const singleMatch = /^embedded-track-(\d+)$/.exec(modelId);
+    if (singleMatch) {
+      return t("transcript.embeddedPillSingle", {
+        index: Number(singleMatch[1]) + 1,
+      });
+    }
+    const biMatch = /^embedded-bilingual-(\d+)-(\d+)$/.exec(modelId);
+    if (biMatch) {
+      return t("transcript.embeddedPillBilingual", {
+        primary: Number(biMatch[1]) + 1,
+        secondary: Number(biMatch[2]) + 1,
+      });
+    }
+    return modelNameById.get(modelId) ?? modelId;
+  };
+
+  const embeddedPrimaryOptions = useMemo<AnimatedSelectOption<number>[]>(
+    () =>
+      embeddedSubtitleTracks.map((tr) => {
+        const langLabel = getShortLanguageLabel(tr.language, locale);
+        const base = t("transcript.embeddedTrackLabel", {
+          index: tr.track_index + 1,
+          lang: langLabel,
+          count: tr.cue_count,
+        });
+        return {
+          value: tr.track_index,
+          label: tr.title ? `${base} · ${tr.title}` : base,
+          meta: tr.codec,
+        };
+      }),
+    [embeddedSubtitleTracks, locale, t]
+  );
+
+  const embeddedSecondaryOptions = useMemo<AnimatedSelectOption<number>[]>(
+    () => [
+      { value: -1, label: t("transcript.embeddedNoMerge") },
+      ...embeddedSubtitleTracks
+        .filter((tr) => tr.track_index !== selectedEmbeddedPrimary)
+        .map((tr) => {
+          const langLabel = getShortLanguageLabel(tr.language, locale);
+          const base = t("transcript.embeddedTrackLabel", {
+            index: tr.track_index + 1,
+            lang: langLabel,
+            count: tr.cue_count,
+          });
+          return {
+            value: tr.track_index,
+            label: `${t("transcript.embeddedMergePrefix")}${tr.title ? `${base} · ${tr.title}` : base}`,
+          };
+        }),
+    ],
+    [embeddedSubtitleTracks, selectedEmbeddedPrimary, locale, t]
+  );
 
   const languageOptions = useMemo(() => getLanguageOptions(locale), [locale]);
   const gpuLoadPresets = useMemo(() => getGpuLoadPresets(locale), [locale]);
@@ -384,9 +446,19 @@ export const TranscriptPanel: React.FC = () => {
     setNoteOpenIndex(null);
     setConfirmAction(null);
     setExportMenuOpen(false);
+    setSelectedEmbeddedPrimary(0);
+    setSelectedEmbeddedSecondary(-1);
+    setEmbeddedError(null);
     lastScrolledRowRef.current = -1;
     setAutoScroll(true);
   }, [media?.file_hash, setAutoScroll]);
+
+  useEffect(() => {
+    if (embeddedSubtitleTracks.length === 0) return;
+    setSelectedEmbeddedPrimary(embeddedSubtitleTracks[0].track_index);
+    setSelectedEmbeddedSecondary(-1);
+    setEmbeddedError(null);
+  }, [embeddedSubtitleTracks]);
 
   // Batch-annotate Japanese furigana when enabled and dictionary is installed
   const furiganaCount = Object.keys(furiganaMap).length;
@@ -558,6 +630,39 @@ export const TranscriptPanel: React.FC = () => {
       setDecodedAudio(null);
     } catch (err) {
       useAppStore.setState({ decodeError: String(err) });
+    }
+  };
+
+  const handleExtractEmbeddedSubtitles = async () => {
+    if (!media || extractingEmbedded || isRunning) return;
+    setEmbeddedError(null);
+    setExtractingEmbedded(true);
+    try {
+      const secondary =
+        selectedEmbeddedSecondary >= 0 &&
+        selectedEmbeddedSecondary !== selectedEmbeddedPrimary
+          ? selectedEmbeddedSecondary
+          : null;
+      const res = await api.extractMp4SubtitleTrack({
+        filePath: media.file_path,
+        fileHash: media.file_hash,
+        trackIndex: selectedEmbeddedPrimary,
+        secondaryTrackIndex: secondary,
+      });
+      setCachedTranscripts(res.cached_transcripts);
+      setSelectedModelId(res.model_id);
+      setSelectedLanguage(res.language);
+      const meta = findCachedTranscript(
+        res.cached_transcripts,
+        res.model_id,
+        res.language
+      );
+      applyCachedTranscript(res.segments, meta);
+      void api.getRecentVideos().then(setRecentVideos).catch(() => {});
+    } catch (err) {
+      setEmbeddedError(String(err));
+    } finally {
+      setExtractingEmbedded(false);
     }
   };
 
@@ -748,6 +853,72 @@ export const TranscriptPanel: React.FC = () => {
 
       <AnimatedCollapse open={!asrPanelCollapsed}>
         <div className="border-b border-charcoal/12 bg-white/95 px-3 pt-3 pb-1.5 backdrop-blur-sm dark:border-muted/30 dark:bg-black/60">
+        {/* Optional Strip: MP4 Embedded Soft Subtitles (only shown when detected) */}
+        <AnimatedCollapse open={!!media && embeddedSubtitleTracks.length > 0}>
+          <div className="mb-2.5 rounded-xl border border-mint/45 bg-mint/10 px-2.5 py-2 dark:border-mint/35 dark:bg-mint/10">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-mint/25 px-1.5 py-0.5 text-[11px] font-semibold text-black dark:bg-mint/20 dark:text-mint">
+                <Subtitles className="h-3 w-3" />
+                {t("transcript.embeddedBadge")}
+              </span>
+
+              <AnimatedSelect
+                value={selectedEmbeddedPrimary}
+                disabled={isRunning || extractingEmbedded}
+                onChange={(val) => {
+                  setSelectedEmbeddedPrimary(val);
+                  if (selectedEmbeddedSecondary === val) {
+                    setSelectedEmbeddedSecondary(-1);
+                  }
+                }}
+                options={embeddedPrimaryOptions}
+                title={t("transcript.embeddedPrimaryTitle")}
+                ariaLabel={t("transcript.embeddedPrimaryTitle")}
+                className="min-w-[170px] flex-1"
+                menuMinWidth={240}
+              />
+
+              {embeddedSubtitleTracks.length >= 2 && (
+                <AnimatedSelect
+                  value={selectedEmbeddedSecondary}
+                  disabled={isRunning || extractingEmbedded}
+                  onChange={setSelectedEmbeddedSecondary}
+                  options={embeddedSecondaryOptions}
+                  title={t("transcript.embeddedSecondaryTitle")}
+                  ariaLabel={t("transcript.embeddedSecondaryTitle")}
+                  className="min-w-[150px] flex-1"
+                  menuMinWidth={240}
+                />
+              )}
+
+              <button
+                type="button"
+                disabled={isRunning || extractingEmbedded}
+                onClick={() => void handleExtractEmbeddedSubtitles()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-mint px-2.5 py-1.5 text-xs font-semibold text-black transition hover:bg-mint/85 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {extractingEmbedded ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Subtitles className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {extractingEmbedded
+                    ? t("transcript.embeddedExtracting")
+                    : t("transcript.embeddedExtractBtn")}
+                </span>
+              </button>
+            </div>
+
+            {embeddedError && (
+              <div className="mt-2 flex items-start gap-1.5 rounded-md border border-crimson/40 bg-softred/15 px-2.5 py-1.5 text-[11px] text-crimson dark:bg-crimson/15 dark:text-softred">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="leading-relaxed">{embeddedError}</span>
+              </div>
+            )}
+          </div>
+        </AnimatedCollapse>
+
         {/* Step 1 Strip: Decoupled 16kHz Audio Decode Cache */}
         <div className="relative mb-2.5 overflow-hidden rounded-xl border border-charcoal/15 bg-charcoal/[0.02] px-2.5 py-2 dark:border-muted/30 dark:bg-charcoal/35">
           {isDecoding && (
@@ -1074,7 +1245,7 @@ export const TranscriptPanel: React.FC = () => {
                 const isCurrent =
                   meta.model_id === selectedModelId &&
                   meta.language === selectedLanguage;
-                const modelName = modelNameById.get(meta.model_id) ?? meta.model_id;
+                const modelName = formatCachedModelLabel(meta.model_id);
                 const langShort = getShortLanguageLabel(meta.language, locale);
                 return (
                   <div
@@ -1191,9 +1362,7 @@ export const TranscriptPanel: React.FC = () => {
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-crimson dark:text-softred" />
                 <span className="leading-relaxed">
                   {t("transcript.confirmDelete", {
-                    model:
-                      modelNameById.get(confirmAction.modelId) ??
-                      confirmAction.modelId,
+                    model: formatCachedModelLabel(confirmAction.modelId),
                     lang: getShortLanguageLabel(confirmAction.language, locale),
                   })}
                 </span>
@@ -1302,7 +1471,7 @@ export const TranscriptPanel: React.FC = () => {
               <span className="truncate">
                 {fromCache
                   ? `${t("transcript.cachedLoaded", {
-                      model: selectedModel?.name ?? selectedModelId,
+                      model: formatCachedModelLabel(selectedModelId),
                       lang: getShortLanguageLabel(selectedLanguage, locale),
                       count: segments.length,
                     })}${
@@ -1824,6 +1993,28 @@ export const TranscriptPanel: React.FC = () => {
                               </span>
                             );
                           })}
+                        </div>
+                      ) : seg.text.includes("\n") ? (
+                        <div
+                          onClick={() => requestSeek(seg.start)}
+                          onDoubleClick={() => {
+                            setEditingIndex(seg.segment_index);
+                            setEditText(seg.text);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          {seg.text.split("\n").map((line, lineIdx) => (
+                            <p
+                              key={lineIdx}
+                              className={
+                                lineIdx === 0
+                                  ? "text-sm leading-relaxed text-black dark:text-white"
+                                  : "mt-0.5 text-xs leading-relaxed text-muted dark:text-white/75"
+                              }
+                            >
+                              {line}
+                            </p>
+                          ))}
                         </div>
                       ) : (
                         <p

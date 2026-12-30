@@ -1,7 +1,17 @@
 use crate::{
     asr::{AsrManager, TranscribeRequest, TranscriptSegment},
-    db::{compute_file_hash, CachedTranscriptMeta, Database, DecodedAudioInfo, RecentVideo},
-    media::{audio_cache::AudioCacheManager, range_server::MediaServerState},
+    db::{
+        compute_file_hash, CachedTranscriptMeta, Database, DecodedAudioInfo, RecentVideo,
+        StoredSegment,
+    },
+    media::{
+        audio_cache::AudioCacheManager,
+        mp4_subtitles::{
+            extract_mp4_subtitle_cues, list_mp4_subtitle_tracks as scan_mp4_subtitle_tracks,
+            merge_bilingual_cues, EmbeddedSubtitleTrack,
+        },
+        range_server::MediaServerState,
+    },
     models::{ModelDownloader, ModelRegistry, ModelStatusDto},
     nlp::furigana::{FuriganaEngine, FuriganaStatusDto, RubyToken},
 };
@@ -579,6 +589,108 @@ pub fn export_transcript(
         _ => format_txt(&segments),
     };
     fs::write(&save_path, content).map_err(|e| format!("写入导出文件失败: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtractedSubtitleResult {
+    pub model_id: String,
+    pub language: String,
+    pub segments: Vec<TranscriptSegment>,
+    pub cached_transcripts: Vec<CachedTranscriptMeta>,
+}
+
+#[tauri::command]
+pub async fn list_mp4_subtitle_tracks(
+    file_path: String,
+) -> Result<Vec<EmbeddedSubtitleTrack>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_mp4_subtitle_tracks(Path::new(&file_path)))
+        .await
+        .map_err(|e| format!("探测 MP4 内嵌字幕任务失败: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn extract_mp4_subtitle_track(
+    file_path: String,
+    file_hash: String,
+    track_index: usize,
+    secondary_track_index: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<ExtractedSubtitleResult, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<ExtractedSubtitleResult> {
+        let path = Path::new(&file_path);
+        let (primary_track, primary_cues) = extract_mp4_subtitle_cues(path, track_index)?;
+
+        let (model_id, cues) = match secondary_track_index.filter(|&s| s != track_index) {
+            Some(sec_idx) => {
+                let (_sec_track, sec_cues) = extract_mp4_subtitle_cues(path, sec_idx)?;
+                let merged = merge_bilingual_cues(&primary_cues, &sec_cues);
+                (
+                    format!("embedded-bilingual-{track_index}-{sec_idx}"),
+                    merged,
+                )
+            }
+            None => (format!("embedded-track-{track_index}"), primary_cues),
+        };
+
+        if cues.is_empty() {
+            anyhow::bail!("所选 MP4 字幕轨不包含有效文本字幕内容。");
+        }
+
+        let language = if primary_track.language.trim().is_empty() {
+            "auto".to_string()
+        } else {
+            primary_track.language.clone()
+        };
+
+        let seg_lang = if language == "auto" {
+            None
+        } else {
+            Some(language.clone())
+        };
+
+        let duration_sec = cues.last().map(|c| c.end).unwrap_or(0.0);
+        let stored: Vec<StoredSegment> = cues
+            .into_iter()
+            .enumerate()
+            .map(|(idx, cue)| StoredSegment {
+                segment_index: idx,
+                start: cue.start,
+                end: cue.end,
+                text: cue.text,
+                language: seg_lang.clone(),
+                emotion: None,
+                event: None,
+                words: Vec::new(),
+            })
+            .collect();
+
+        db.save_transcript(
+            &file_hash,
+            &file_path,
+            duration_sec,
+            &model_id,
+            &language,
+            &stored,
+        )?;
+        let _ = db.set_video_active_model(&file_hash, &model_id, &language);
+
+        let segments = db
+            .load_transcript(&file_hash, &model_id, &language)?
+            .unwrap_or_default();
+        let cached_transcripts = db.list_video_transcripts(&file_hash)?;
+
+        Ok(ExtractedSubtitleResult {
+            model_id,
+            language,
+            segments,
+            cached_transcripts,
+        })
+    })
+    .await
+    .map_err(|e| format!("提取 MP4 内嵌字幕任务失败: {e}"))?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

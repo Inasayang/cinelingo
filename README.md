@@ -22,6 +22,20 @@ Interactive study transcripts with click-to-seek, single-sentence looping, shado
 
 ---
 
+## Key Features
+
+- **Pure-Rust Local Media & Two-Step Pipeline (Zero Python / Zero External FFmpeg)**: Local Axum HTTP `206 Partial Content` streaming for instant seeking on large videos; decouples **Step 1 (Audio Decode → 16 kHz WAV Cache)** from **Step 2 (Silero VAD + Offline ASR)** so switching models or retrying never re-decodes.
+- **5 Offline ASR Engines (11 Built-In ASR Models + VAD)**:
+  - **TinyASR (`tinyasr`, CPU SIMD)**: Ultra-light INT4 packs for **English+ (~33 MB)**, **Chinese (~37 MB)**, and **Japanese (~39 MB)**
+  - **SenseVoice-Small (INT8, DirectML GPU)** · **Parakeet TDT 0.6B v3 (DirectML GPU)**
+  - **Whisper (`whisper-rs`, CUDA / Vulkan / CPU)** incl. Small, Large-v3-Turbo, Kotoba-Whisper v2.0 (Japanese), Large-v3
+  - **Qwen3-ASR-0.6B (INT8)** via isolated `sherpa-onnx` dynamic runtime
+- **Japanese Furigana (振り仮名)**: Powered by pure-Rust **Vibrato** with on-demand **UniDic (~24 MB)** & **IPADIC (~7.7 MB)** dictionaries in Model Manager; automatic okurigana stripping, smart Chinese exclusion, synced `<ruby>` display in both the transcript list and video subtitle overlay, while preserving word-level highlighting & click-to-seek.
+- **Interactive Intensive-Listening Workbench**: Virtualized auto-scrolling transcript list, collapsible 2-step ASR bar, chunk-level Pause/Resume & live GPU duty-cycle throttling (`100%/75%/50%/25%`), per-`(model, language)` cached transcript switching & deletion, inline editing/notes, bookmarks, and `.srt` / `.vtt` / `.txt` / `.md` export.
+- **Unified Settings & Clean UI**: Dark/Light themes, `zh` / `en` / `ja` interface languages, searchable Win32 system font picker with live preview, customizable Models & `audio-cache` paths with safe cross-drive migration, and Liquid Glass spring animations.
+
+---
+
 ## Quick Start (Build from Source)
 
 ### Prerequisites (Windows 10 / 11)
@@ -74,8 +88,8 @@ All user data, caches, and default models are stored locally under `%APPDATA%\co
 ```text
 %APPDATA%\com.cinelingo.app\
 ├── cinelingo.db        # SQLite database (settings, playback history, cached transcripts, bookmarks/notes, audio cache index)
-├── audio-cache\        # Decoded 16 kHz mono PCM16 WAV caches
-├── models\             # Default models directory (customizable to any disk path in Model Manager)
+├── audio-cache\        # Decoded 16 kHz mono PCM16 WAV caches (customizable & migratable in Settings)
+├── models\             # Default models & dictionaries directory (customizable & migratable in Settings / Model Manager)
 └── sherpa-runtime\     # Isolated runtime library directory for Qwen3-ASR
 ```
 

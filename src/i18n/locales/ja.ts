@@ -230,6 +230,17 @@ export const ja: Record<TranslationKey, string> = {
   "transcript.furiganaNeedDict":
     "ふりがな用辞書（Vibrato UniDic / IPADIC）が未ダウンロードです。モデル管理からダウンロードしてください。",
   "transcript.furiganaDownloadBtn": "辞書をダウンロード",
+  "transcript.embeddedBadge": "内蔵字幕",
+  "transcript.embeddedDetected": "MP4 内蔵字幕トラックを {count} 件検出",
+  "transcript.embeddedPrimaryTitle": "メイン字幕トラックを選択",
+  "transcript.embeddedSecondaryTitle": "任意：2つ目のトラックを結合してバイリンガル字幕を作成",
+  "transcript.embeddedNoMerge": "単一トラック（結合しない）",
+  "transcript.embeddedMergePrefix": "+ 副字幕：",
+  "transcript.embeddedExtractBtn": "字幕を抽出",
+  "transcript.embeddedExtracting": "抽出中...",
+  "transcript.embeddedTrackLabel": "トラック #{index} · {lang} ({count} 文)",
+  "transcript.embeddedPillSingle": "内蔵字幕 #{index}",
+  "transcript.embeddedPillBilingual": "内蔵二言語 #{primary}+#{secondary}",
 
   // Language options (full & short)
   "lang.auto": "自動検出 (Auto)",

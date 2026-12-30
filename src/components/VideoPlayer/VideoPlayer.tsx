@@ -482,6 +482,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     rubyTokens={furiganaMap[activeSegment.segment_index]}
                     variant="overlay"
                   />
+                ) : activeSegment.text.includes("\n") ? (
+                  activeSegment.text.split("\n").map((line, lineIdx) => (
+                    <div
+                      key={lineIdx}
+                      className={
+                        lineIdx === 0
+                          ? ""
+                          : "mt-0.5 text-sm font-normal text-white/80"
+                      }
+                    >
+                      {line}
+                    </div>
+                  ))
                 ) : (
                   activeSegment.text
                 )}

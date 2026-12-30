@@ -211,6 +211,17 @@ export const zh = {
   "transcript.furiganaNeedDict":
     "尚未下载日语振假名词典（Vibrato UniDic / IPADIC），请先在模型管理中下载。",
   "transcript.furiganaDownloadBtn": "前往下载词典",
+  "transcript.embeddedBadge": "内嵌字幕",
+  "transcript.embeddedDetected": "检测到 {count} 条 MP4 软字幕轨",
+  "transcript.embeddedPrimaryTitle": "选择主字幕轨",
+  "transcript.embeddedSecondaryTitle": "可选：选择第二条字幕轨合并为双语字幕",
+  "transcript.embeddedNoMerge": "单轨（不合并双语）",
+  "transcript.embeddedMergePrefix": "+ 双语副轨：",
+  "transcript.embeddedExtractBtn": "提取字幕",
+  "transcript.embeddedExtracting": "提取中...",
+  "transcript.embeddedTrackLabel": "轨道 #{index} · {lang} ({count} 句)",
+  "transcript.embeddedPillSingle": "内嵌字幕 #{index}",
+  "transcript.embeddedPillBilingual": "内嵌双语 #{primary}+#{secondary}",
 
   // Language options (full & short)
   "lang.auto": "自动检测 (Auto)",

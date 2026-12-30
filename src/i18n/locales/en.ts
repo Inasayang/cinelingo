@@ -227,6 +227,17 @@ export const en: Record<TranslationKey, string> = {
   "transcript.furiganaNeedDict":
     "No Japanese furigana dictionary (Vibrato UniDic / IPADIC) installed yet. Download one in Model Manager.",
   "transcript.furiganaDownloadBtn": "Download Dictionary",
+  "transcript.embeddedBadge": "Embedded",
+  "transcript.embeddedDetected": "{count} MP4 subtitle track(s) detected",
+  "transcript.embeddedPrimaryTitle": "Select primary subtitle track",
+  "transcript.embeddedSecondaryTitle": "Optional: select a 2nd track to merge as bilingual",
+  "transcript.embeddedNoMerge": "Single track (no merge)",
+  "transcript.embeddedMergePrefix": "+ Bilingual 2nd: ",
+  "transcript.embeddedExtractBtn": "Extract",
+  "transcript.embeddedExtracting": "Extracting...",
+  "transcript.embeddedTrackLabel": "Track #{index} · {lang} ({count} lines)",
+  "transcript.embeddedPillSingle": "Embedded #{index}",
+  "transcript.embeddedPillBilingual": "Bilingual #{primary}+#{secondary}",
 
   // Language options (full & short)
   "lang.auto": "Auto Detect",

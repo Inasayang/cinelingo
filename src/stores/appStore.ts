@@ -3,6 +3,7 @@ import type {
   AudioCacheDirInfo,
   CachedTranscriptMeta,
   DecodedAudioInfo,
+  EmbeddedSubtitleTrack,
   FuriganaStatusDto,
   ModelDownloadProgressEvent,
   ModelsOverview,
@@ -157,6 +158,7 @@ interface AppStoreState {
 
   // Media & playback
   media: OpenedMedia | null;
+  embeddedSubtitleTracks: EmbeddedSubtitleTrack[];
   recentVideos: RecentVideo[];
   currentTime: number;
   duration: number;
@@ -223,6 +225,7 @@ interface AppStoreState {
   setAudioCacheDirInfo: (info: AudioCacheDirInfo | null) => void;
 
   setMedia: (media: OpenedMedia | null) => void;
+  setEmbeddedSubtitleTracks: (tracks: EmbeddedSubtitleTrack[]) => void;
   setRecentVideos: (videos: RecentVideo[]) => void;
   setCurrentTime: (time: number) => void;
   setDuration: (duration: number) => void;
@@ -297,6 +300,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   audioCacheDirInfo: null,
 
   media: null,
+  embeddedSubtitleTracks: [],
   recentVideos: [],
   currentTime: 0,
   duration: 0,
@@ -377,6 +381,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   setMedia: (media) =>
     set({
       media,
+      embeddedSubtitleTracks: [],
       currentTime: media?.last_position_sec ?? 0,
       duration: 0,
       isPlaying: false,
@@ -400,6 +405,9 @@ export const useAppStore = create<AppStoreState>((set) => ({
       activeCachedMeta: null,
       isLoadingCache: false,
     }),
+
+  setEmbeddedSubtitleTracks: (embeddedSubtitleTracks) =>
+    set({ embeddedSubtitleTracks }),
 
   setRecentVideos: (recentVideos) => set({ recentVideos }),
   setCurrentTime: (currentTime) => set({ currentTime }),

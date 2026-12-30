@@ -97,6 +97,23 @@ export interface CachedTranscriptMeta {
   created_at: string;
 }
 
+export interface EmbeddedSubtitleTrack {
+  track_index: number;
+  track_id: number;
+  codec: string;
+  language: string;
+  raw_language: string;
+  title: string;
+  cue_count: number;
+}
+
+export interface ExtractedSubtitleResult {
+  model_id: string;
+  language: string;
+  segments: TranscriptSegment[];
+  cached_transcripts: CachedTranscriptMeta[];
+}
+
 export interface OpenedMedia {
   media_url: string;
   file_path: string;

@@ -14,6 +14,36 @@ export interface RubyTextProps {
   variant?: "transcript" | "overlay";
 }
 
+function splitAlignedTokensIntoLines(
+  tokens: AlignedRubyToken[]
+): AlignedRubyToken[][] {
+  const lines: AlignedRubyToken[][] = [[]];
+  for (const item of tokens) {
+    const raw = item.token.text;
+    if (!raw.includes("\n")) {
+      lines[lines.length - 1].push(item);
+      continue;
+    }
+    const parts = raw.split("\n");
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        lines.push([]);
+      }
+      const part = parts[i];
+      if (part.length > 0) {
+        lines[lines.length - 1].push({
+          ...item,
+          token: {
+            ...item.token,
+            text: part,
+          },
+        });
+      }
+    }
+  }
+  return lines;
+}
+
 export const RubyText: React.FC<RubyTextProps> = ({
   text,
   rubyTokens,
@@ -46,27 +76,66 @@ export const RubyText: React.FC<RubyTextProps> = ({
     return alignRubyWithWords(text, rubyTokens, words);
   }, [text, rubyTokens, words, hasValidWords]);
 
+  const secondaryLineClass =
+    variant === "overlay"
+      ? "mt-0.5 text-sm font-normal text-white/80"
+      : "mt-0.5 text-xs leading-relaxed text-muted dark:text-white/75";
+
   if (!alignedTokens) {
-    return <>{text}</>;
+    if (!text.includes("\n")) {
+      return <>{text}</>;
+    }
+    const textLines = text.split("\n");
+    return (
+      <>
+        {textLines.map((line, lineIdx) => (
+          <div
+            key={lineIdx}
+            className={lineIdx > 0 ? secondaryLineClass : undefined}
+          >
+            {line}
+          </div>
+        ))}
+      </>
+    );
   }
+
+  const hasMultilineTokens = alignedTokens.some(({ token }) =>
+    token.text.includes("\n")
+  );
 
   if (variant === "overlay") {
     const resolvedOverlayRtClass =
       rtClassName ??
       "text-[0.58em] font-normal leading-none tracking-tight text-white/80 select-none";
 
+    const renderOverlayTokens = (tokens: AlignedRubyToken[]) =>
+      tokens.map(({ token }, idx) =>
+        token.reading ? (
+          <ruby key={idx}>
+            {token.text}
+            <rt className={resolvedOverlayRtClass}>{token.reading}</rt>
+          </ruby>
+        ) : (
+          <React.Fragment key={idx}>{token.text}</React.Fragment>
+        )
+      );
+
+    if (!hasMultilineTokens) {
+      return <>{renderOverlayTokens(alignedTokens)}</>;
+    }
+
+    const lines = splitAlignedTokensIntoLines(alignedTokens);
     return (
       <>
-        {alignedTokens.map(({ token }, idx) =>
-          token.reading ? (
-            <ruby key={idx}>
-              {token.text}
-              <rt className={resolvedOverlayRtClass}>{token.reading}</rt>
-            </ruby>
-          ) : (
-            <React.Fragment key={idx}>{token.text}</React.Fragment>
-          )
-        )}
+        {lines.map((lineTokens, lineIdx) => (
+          <div
+            key={lineIdx}
+            className={lineIdx > 0 ? secondaryLineClass : undefined}
+          >
+            {renderOverlayTokens(lineTokens)}
+          </div>
+        ))}
       </>
     );
   }
@@ -75,40 +144,55 @@ export const RubyText: React.FC<RubyTextProps> = ({
     rtClassName ??
     "text-[0.62em] font-normal leading-none tracking-tight text-muted dark:text-white/60 select-none";
 
+  const renderTranscriptTokens = (tokens: AlignedRubyToken[]) =>
+    tokens.map(({ token, wordStart, wordEnd }, idx) => {
+      const content = token.reading ? (
+        <ruby>
+          {token.text}
+          <rt className={resolvedTranscriptRtClass}>{token.reading}</rt>
+        </ruby>
+      ) : (
+        token.text
+      );
+
+      if (wordStart !== undefined && wordEnd !== undefined && onWordClick) {
+        const isWordActive =
+          isActive && currentTime >= wordStart && currentTime <= wordEnd + 0.08;
+
+        return (
+          <span
+            key={idx}
+            onClick={() => onWordClick(wordStart)}
+            title={wordTitle ? wordTitle(wordStart) : undefined}
+            className={`inline-block cursor-pointer rounded px-[1px] transition ${
+              isWordActive
+                ? "bg-mint/35 text-black dark:bg-mint/30 dark:text-white"
+                : "hover:bg-charcoal/10 dark:hover:bg-white/12"
+            }`}
+          >
+            {content}
+          </span>
+        );
+      }
+
+      return <React.Fragment key={idx}>{content}</React.Fragment>;
+    });
+
+  if (!hasMultilineTokens) {
+    return <>{renderTranscriptTokens(alignedTokens)}</>;
+  }
+
+  const lines = splitAlignedTokensIntoLines(alignedTokens);
   return (
     <>
-      {alignedTokens.map(({ token, wordStart, wordEnd }, idx) => {
-        const content = token.reading ? (
-          <ruby>
-            {token.text}
-            <rt className={resolvedTranscriptRtClass}>{token.reading}</rt>
-          </ruby>
-        ) : (
-          token.text
-        );
-
-        if (wordStart !== undefined && wordEnd !== undefined && onWordClick) {
-          const isWordActive =
-            isActive && currentTime >= wordStart && currentTime <= wordEnd + 0.08;
-
-          return (
-            <span
-              key={idx}
-              onClick={() => onWordClick(wordStart)}
-              title={wordTitle ? wordTitle(wordStart) : undefined}
-              className={`inline-block cursor-pointer rounded px-[1px] transition ${
-                isWordActive
-                  ? "bg-mint/35 text-black dark:bg-mint/30 dark:text-white"
-                  : "hover:bg-charcoal/10 dark:hover:bg-white/12"
-              }`}
-            >
-              {content}
-            </span>
-          );
-        }
-
-        return <React.Fragment key={idx}>{content}</React.Fragment>;
-      })}
+      {lines.map((lineTokens, lineIdx) => (
+        <div
+          key={lineIdx}
+          className={lineIdx > 0 ? secondaryLineClass : undefined}
+        >
+          {renderTranscriptTokens(lineTokens)}
+        </div>
+      ))}
     </>
   );
 };

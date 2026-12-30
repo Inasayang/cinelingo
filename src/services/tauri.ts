@@ -13,7 +13,9 @@ import type {
   AudioDecodeStatusEvent,
   CachedTranscriptMeta,
   DecodedAudioInfo,
+  EmbeddedSubtitleTrack,
   ExportFormat,
+  ExtractedSubtitleResult,
   FuriganaStatusDto,
   ModelDownloadProgressEvent,
   ModelsDirApplyResult,
@@ -235,6 +237,22 @@ export const api = {
 
   getFuriganaStatus: () =>
     invoke<FuriganaStatusDto>("get_furigana_status"),
+
+  listMp4SubtitleTracks: (filePath: string) =>
+    invoke<EmbeddedSubtitleTrack[]>("list_mp4_subtitle_tracks", { filePath }),
+
+  extractMp4SubtitleTrack: (params: {
+    filePath: string;
+    fileHash: string;
+    trackIndex: number;
+    secondaryTrackIndex?: number | null;
+  }) =>
+    invoke<ExtractedSubtitleResult>("extract_mp4_subtitle_track", {
+      filePath: params.filePath,
+      fileHash: params.fileHash,
+      trackIndex: params.trackIndex,
+      secondaryTrackIndex: params.secondaryTrackIndex ?? null,
+    }),
 };
 
 export const events = {
