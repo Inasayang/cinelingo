@@ -1,11 +1,21 @@
-use crate::{asr::AsrEngineKind, models::ModelRegistry};
+use crate::{
+    asr::{AsrEngineKind, AsrManager},
+    db::ModelVersionRecord,
+    models::{
+        hf_hub::{
+            build_hf_client, fetch_repo_commit_and_tree, is_sha256_hex, sha256_file, short_sha,
+            ModelFileSnapshot,
+        },
+        ModelRegistry,
+    },
+};
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use reqwest::header::RANGE;
 use serde::Serialize;
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -57,19 +67,22 @@ impl ModelDownloader {
         registry: Arc<ModelRegistry>,
         model_id: String,
     ) -> Result<()> {
+        self.start_download_pinned(app, registry, model_id, None, None)
+    }
+
+    pub fn start_download_pinned(
+        self: &Arc<Self>,
+        app: AppHandle,
+        registry: Arc<ModelRegistry>,
+        model_id: String,
+        pinned_commit_sha: Option<String>,
+        pinned_snapshots: Option<Vec<ModelFileSnapshot>>,
+    ) -> Result<()> {
         let info = registry
             .get_model(&model_id)
-            .ok_or_else(|| anyhow!("未知模型: {model_id}"))?
-            .clone();
+            .ok_or_else(|| anyhow!("未知模型: {model_id}"))?;
 
-        let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let mut guard = self.active_cancels.lock().unwrap();
-            if let Some(old) = guard.insert(model_id.clone(), Arc::clone(&cancel)) {
-                old.store(true, Ordering::Relaxed);
-            }
-        }
-
+        let cancel = self.register_active_cancel(&model_id);
         let downloader_ref = Arc::clone(self);
         let initial_model_id = model_id.clone();
         let _ = app.emit(
@@ -91,74 +104,192 @@ impl ModelDownloader {
         );
 
         tauri::async_runtime::spawn(async move {
-            let res = download_model_files(&app, &registry, &info.id, &cancel).await;
+            let res = download_model_files(
+                &app,
+                &registry,
+                &info.id,
+                &cancel,
+                pinned_commit_sha,
+                pinned_snapshots,
+            )
+            .await;
             downloader_ref
                 .active_cancels
                 .lock()
                 .unwrap()
                 .remove(&model_id);
-
-            match res {
-                Ok(()) => {
-                    let _ = app.emit(
-                        "model:download-progress",
-                        ModelDownloadProgressEvent {
-                            model_id,
-                            file_name: String::new(),
-                            downloaded_bytes: 0,
-                            total_bytes: 0,
-                            progress: 1.0,
-                            speed_bps: 0.0,
-                            status: "done".into(),
-                            error: None,
-                        },
-                    );
-                }
-                Err(err) => {
-                    let is_cancelled = cancel.load(Ordering::Relaxed);
-                    let _ = app.emit(
-                        "model:download-progress",
-                        ModelDownloadProgressEvent {
-                            model_id,
-                            file_name: String::new(),
-                            downloaded_bytes: 0,
-                            total_bytes: 0,
-                            progress: 0.0,
-                            speed_bps: 0.0,
-                            status: if is_cancelled { "cancelled" } else { "error" }.into(),
-                            error: if is_cancelled {
-                                None
-                            } else {
-                                Some(err.to_string())
-                            },
-                        },
-                    );
-                }
-            }
+            emit_terminal_download_event(&app, model_id, &cancel, res);
         });
 
         Ok(())
     }
+
+    pub fn start_upgrade(
+        self: &Arc<Self>,
+        app: AppHandle,
+        registry: Arc<ModelRegistry>,
+        asr: Arc<AsrManager>,
+        model_id: String,
+        keep_backup: bool,
+    ) -> Result<()> {
+        if asr.has_active_task() {
+            return Err(anyhow!(
+                "当前有正在进行的字幕识别任务，请先暂停或停止后再升级模型。"
+            ));
+        }
+        let info = registry
+            .get_model(&model_id)
+            .ok_or_else(|| anyhow!("未知模型: {model_id}"))?;
+        if info.hf_repo.is_none() {
+            return Err(anyhow!("该模型不是 HuggingFace 模型，暂不支持自动升级。"));
+        }
+
+        let cancel = self.register_active_cancel(&model_id);
+        let downloader_ref = Arc::clone(self);
+        let initial_model_id = model_id.clone();
+        let _ = app.emit(
+            "model:download-progress",
+            ModelDownloadProgressEvent {
+                model_id: initial_model_id,
+                file_name: info
+                    .files
+                    .first()
+                    .map(|f| f.filename.clone())
+                    .unwrap_or_default(),
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                progress: 0.0,
+                speed_bps: 0.0,
+                status: "downloading".into(),
+                error: None,
+            },
+        );
+
+        tauri::async_runtime::spawn(async move {
+            let res = upgrade_model_staged(&app, &registry, &asr, &model_id, keep_backup, &cancel).await;
+            downloader_ref
+                .active_cancels
+                .lock()
+                .unwrap()
+                .remove(&model_id);
+            emit_terminal_download_event(&app, model_id, &cancel, res);
+        });
+
+        Ok(())
+    }
+
+    fn register_active_cancel(&self, model_id: &str) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut guard = self.active_cancels.lock().unwrap();
+        if let Some(old) = guard.insert(model_id.to_string(), Arc::clone(&cancel)) {
+            old.store(true, Ordering::Relaxed);
+        }
+        cancel
+    }
 }
 
-async fn download_model_files(
+fn emit_terminal_download_event(
     app: &AppHandle,
+    model_id: String,
+    cancel: &Arc<AtomicBool>,
+    res: Result<()>,
+) {
+    match res {
+        Ok(()) => {
+            let _ = app.emit(
+                "model:download-progress",
+                ModelDownloadProgressEvent {
+                    model_id,
+                    file_name: String::new(),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    progress: 1.0,
+                    speed_bps: 0.0,
+                    status: "done".into(),
+                    error: None,
+                },
+            );
+        }
+        Err(err) => {
+            let is_cancelled = cancel.load(Ordering::Relaxed);
+            let _ = app.emit(
+                "model:download-progress",
+                ModelDownloadProgressEvent {
+                    model_id,
+                    file_name: String::new(),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    progress: 0.0,
+                    speed_bps: 0.0,
+                    status: if is_cancelled { "cancelled" } else { "error" }.into(),
+                    error: if is_cancelled {
+                        None
+                    } else {
+                        Some(err.to_string())
+                    },
+                },
+            );
+        }
+    }
+}
+
+async fn resolve_hf_download_metadata(
     registry: &ModelRegistry,
     model_id: &str,
+    info: &crate::models::ModelInfo,
+    pinned_commit_sha: Option<String>,
+    pinned_snapshots: Option<Vec<ModelFileSnapshot>>,
+) -> (Option<String>, Vec<ModelFileSnapshot>, String) {
+    let existing_ver = registry.db().get_model_version(model_id).ok().flatten();
+    let tracked_rev = existing_ver
+        .as_ref()
+        .map(|v| v.tracked_revision.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| info.hf_revision.clone());
+
+    if let (Some(sha), Some(snaps)) = (pinned_commit_sha.clone(), pinned_snapshots) {
+        return (Some(sha), snaps, tracked_rev);
+    }
+    let Some(hf_repo) = info.hf_repo.as_deref() else {
+        return (None, Vec::new(), tracked_rev);
+    };
+    let resolve_ref = pinned_commit_sha.as_deref().unwrap_or(&tracked_rev);
+    if let Ok(client) = build_hf_client() {
+        if let Ok((sha, tree)) = fetch_repo_commit_and_tree(&client, hf_repo, resolve_ref).await {
+            let tree_map: HashMap<&str, _> = tree.iter().map(|e| (e.path.as_str(), e)).collect();
+            let mut snaps = Vec::new();
+            for spec in &info.files {
+                if let Some(entry) = tree_map.get(spec.hf_path.as_str()) {
+                    snaps.push(ModelFileSnapshot {
+                        hf_path: entry.path.clone(),
+                        filename: spec.filename.clone(),
+                        oid: entry.oid.clone(),
+                        size: entry.size,
+                    });
+                }
+            }
+            return (Some(sha), snaps, tracked_rev);
+        }
+    }
+    (pinned_commit_sha, Vec::new(), tracked_rev)
+}
+
+async fn download_files_to_dir(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    registry: &ModelRegistry,
+    model_id: &str,
+    files: &[crate::models::ModelFileSpec],
+    target_dir: &Path,
+    revision_or_sha: &str,
+    snapshots_by_path: &HashMap<String, ModelFileSnapshot>,
+    skip_existing: bool,
     cancel: &Arc<AtomicBool>,
 ) -> Result<()> {
-    let info = registry
-        .get_model(model_id)
-        .ok_or_else(|| anyhow!("未知模型: {model_id}"))?;
-    let target_dir = registry.model_dir(model_id);
-    fs::create_dir_all(&target_dir).await?;
+    fs::create_dir_all(target_dir).await?;
+    let total_files = files.len().max(1);
 
-    let client = reqwest::Client::builder()
-        .user_agent("CineLingo/0.1.0")
-        .build()?;
-
-    let total_files = info.files.len().max(1);
-    for (idx, file_spec) in info.files.iter().enumerate() {
+    for (idx, file_spec) in files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("已取消下载"));
         }
@@ -167,7 +298,8 @@ async fn download_model_files(
         if let Some(parent) = final_path.parent() {
             fs::create_dir_all(parent).await?;
         }
-        if final_path.exists()
+        if skip_existing
+            && final_path.exists()
             && fs::metadata(&final_path)
                 .await
                 .map(|m| m.len() > 0)
@@ -181,7 +313,7 @@ async fn download_model_files(
         {
             file_spec.hf_path.clone()
         } else {
-            registry.build_download_url(file_spec)
+            registry.build_download_url_for_revision(file_spec, revision_or_sha)
         };
         let url_without_query = url.split('?').next().unwrap_or(&url);
         let needs_tar_xz_extract = url_without_query.ends_with(".tar.xz")
@@ -297,6 +429,34 @@ async fn download_model_files(
             .await
             .map_err(|e| anyhow!("解压 .tar.xz 归档任务失败: {e}"))??;
         } else {
+            // Verify byte size and LFS SHA-256 checksum when metadata is available
+            if let Some(snap) = snapshots_by_path.get(&file_spec.hf_path) {
+                let actual_size = fs::metadata(&part_path).await?.len();
+                if snap.size > 0 && actual_size != snap.size {
+                    let _ = fs::remove_file(&part_path).await;
+                    return Err(anyhow!(
+                        "文件 `{}` 大小校验失败：期望 {} 字节，实际 {} 字节",
+                        file_spec.filename,
+                        snap.size,
+                        actual_size
+                    ));
+                }
+                if is_sha256_hex(&snap.oid) {
+                    let check_path = part_path.clone();
+                    let expected_oid = snap.oid.to_ascii_lowercase();
+                    let fname_clone = file_spec.filename.clone();
+                    let actual_hash =
+                        tokio::task::spawn_blocking(move || sha256_file(&check_path))
+                            .await
+                            .map_err(|e| anyhow!("SHA-256 校验任务失败: {e}"))??;
+                    if actual_hash != expected_oid {
+                        let _ = fs::remove_file(&part_path).await;
+                        return Err(anyhow!(
+                            "文件 `{fname_clone}` LFS SHA-256 校验失败，已清理损坏临时文件"
+                        ));
+                    }
+                }
+            }
             if final_path.exists() {
                 let _ = fs::remove_file(&final_path).await;
             }
@@ -304,12 +464,220 @@ async fn download_model_files(
         }
     }
 
+    Ok(())
+}
+
+async fn download_model_files(
+    app: &AppHandle,
+    registry: &ModelRegistry,
+    model_id: &str,
+    cancel: &Arc<AtomicBool>,
+    pinned_commit_sha: Option<String>,
+    pinned_snapshots: Option<Vec<ModelFileSnapshot>>,
+) -> Result<()> {
+    let info = registry
+        .get_model(model_id)
+        .ok_or_else(|| anyhow!("未知模型: {model_id}"))?;
+    let target_dir = registry.model_dir(model_id);
+
+    let (resolved_sha, resolved_snaps, tracked_rev) =
+        resolve_hf_download_metadata(registry, model_id, &info, pinned_commit_sha, pinned_snapshots)
+            .await;
+    let effective_rev = resolved_sha
+        .as_deref()
+        .unwrap_or(&tracked_rev)
+        .to_string();
+    let snaps_by_path: HashMap<String, ModelFileSnapshot> = resolved_snaps
+        .iter()
+        .map(|s| (s.hf_path.clone(), s.clone()))
+        .collect();
+
+    let client = reqwest::Client::builder()
+        .user_agent(format!("CineLingo/{}", env!("CARGO_PKG_VERSION")))
+        .build()?;
+
+    download_files_to_dir(
+        app,
+        &client,
+        registry,
+        model_id,
+        &info.files,
+        &target_dir,
+        &effective_rev,
+        &snaps_by_path,
+        true,
+        cancel,
+    )
+    .await?;
+
     // For Qwen3-ASR, also ensure sherpa-onnx Windows runtime DLLs are installed in isolated folder
     if info.engine == AsrEngineKind::Qwen3Asr {
         ensure_sherpa_runtime(app, &client, registry, model_id, cancel).await?;
     }
 
+    if let Some(hf_repo) = info.hf_repo.as_deref() {
+        let existing = registry.db().get_model_version(model_id).ok().flatten();
+        let now = chrono::Utc::now().to_rfc3339();
+        let installed_files_json =
+            serde_json::to_string(&resolved_snaps).unwrap_or_else(|_| "[]".into());
+        let record = ModelVersionRecord {
+            model_id: model_id.to_string(),
+            hf_repo: hf_repo.to_string(),
+            tracked_revision: tracked_rev,
+            pinned: existing.as_ref().map(|v| v.pinned).unwrap_or(false),
+            installed_commit_sha: resolved_sha.clone(),
+            installed_files_json,
+            installed_at: now.clone(),
+            backup_commit_sha: existing.as_ref().and_then(|v| v.backup_commit_sha.clone()),
+            backup_dir_name: existing.as_ref().and_then(|v| v.backup_dir_name.clone()),
+            backup_bytes: existing.as_ref().map(|v| v.backup_bytes).unwrap_or(0),
+            remote_commit_sha: resolved_sha,
+            remote_checked_at: Some(now),
+            has_update: false,
+        };
+        let _ = registry.db().upsert_model_version(&record);
+    }
+
     Ok(())
+}
+
+async fn upgrade_model_staged(
+    app: &AppHandle,
+    registry: &ModelRegistry,
+    asr: &AsrManager,
+    model_id: &str,
+    keep_backup: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<()> {
+    let info = registry
+        .get_model(model_id)
+        .ok_or_else(|| anyhow!("未知模型: {model_id}"))?;
+    let hf_repo = info
+        .hf_repo
+        .clone()
+        .ok_or_else(|| anyhow!("该模型不是 HuggingFace 模型，无法自动升级"))?;
+    let existing_ver = registry.db().get_model_version(model_id)?;
+    let tracked_rev = existing_ver
+        .as_ref()
+        .map(|v| v.tracked_revision.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| info.hf_revision.clone());
+
+    let meta_client = build_hf_client()?;
+    let (new_commit_sha, remote_tree) =
+        fetch_repo_commit_and_tree(&meta_client, &hf_repo, &tracked_rev).await?;
+    let tree_map: HashMap<&str, _> = remote_tree.iter().map(|e| (e.path.as_str(), e)).collect();
+
+    let mut new_snaps = Vec::with_capacity(info.files.len());
+    let mut total_download_bytes = 0u64;
+    for spec in &info.files {
+        let entry = tree_map.get(spec.hf_path.as_str()).ok_or_else(|| {
+            anyhow!(
+                "远端版本 {} 中未找到模型文件 `{}`",
+                short_sha(&new_commit_sha),
+                spec.hf_path
+            )
+        })?;
+        total_download_bytes = total_download_bytes.saturating_add(entry.size);
+        new_snaps.push(ModelFileSnapshot {
+            hf_path: entry.path.clone(),
+            filename: spec.filename.clone(),
+            oid: entry.oid.clone(),
+            size: entry.size,
+        });
+    }
+
+    // Disk space safety check when keeping a backup alongside the new weights
+    if keep_backup && total_download_bytes > 0 {
+        const SAFETY_MARGIN: u64 = 64 * 1024 * 1024;
+        let required = total_download_bytes.saturating_add(SAFETY_MARGIN);
+        let model_dir = registry.model_dir(model_id);
+        let _ = fs::create_dir_all(&model_dir).await;
+        if let Some(free_bytes) = query_free_disk_bytes(&model_dir) {
+            if free_bytes < required {
+                return Err(anyhow!(
+                    "磁盘可用空间不足（需要约 {} MB，当前剩余 {} MB），请关闭「保留旧版备份」或先清理旧备份后重试。",
+                    required / (1024 * 1024),
+                    free_bytes / (1024 * 1024)
+                ));
+            }
+        }
+    }
+
+    let staging_dir = registry
+        .model_dir(model_id)
+        .join(format!(".staging-{}", short_sha(&new_commit_sha)));
+    let snaps_by_path: HashMap<String, ModelFileSnapshot> = new_snaps
+        .iter()
+        .map(|s| (s.hf_path.clone(), s.clone()))
+        .collect();
+
+    let dl_client = reqwest::Client::builder()
+        .user_agent(format!("CineLingo/{}", env!("CARGO_PKG_VERSION")))
+        .build()?;
+
+    download_files_to_dir(
+        app,
+        &dl_client,
+        registry,
+        model_id,
+        &info.files,
+        &staging_dir,
+        &new_commit_sha,
+        &snaps_by_path,
+        true,
+        cancel,
+    )
+    .await?;
+
+    if info.engine == AsrEngineKind::Qwen3Asr {
+        ensure_sherpa_runtime(app, &dl_client, registry, model_id, cancel).await?;
+    }
+
+    if asr.has_active_task() {
+        return Err(anyhow!(
+            "当前有正在进行的字幕识别任务，新版本已暂存校验完成，请在任务结束后重试升级。"
+        ));
+    }
+
+    // Release any open .bin/.onnx handles held by the cached engine on Windows before swapping
+    asr.evict_cached_engine(Some(model_id));
+
+    registry.apply_staged_upgrade(model_id, &staging_dir, &new_commit_sha, &new_snaps, keep_backup)?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn query_free_disk_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail: u64 = 0;
+    let mut total: u64 = 0;
+    let mut free: u64 = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    if ok != 0 {
+        Some(avail)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_free_disk_bytes(_path: &Path) -> Option<u64> {
+    None
 }
 
 const SHERPA_RUNTIME_VERSION: &str = "v2.0.4";

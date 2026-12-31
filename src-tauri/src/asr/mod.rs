@@ -384,6 +384,24 @@ impl AsrManager {
         }
     }
 
+    pub fn has_active_task(&self) -> bool {
+        self.active_task.lock().unwrap().is_some()
+    }
+
+    /// Drops cached in-memory model engine handles (releasing Windows file locks on
+    /// `.bin` / `.onnx` weights) without ever calling `FreeLibrary` on runtime DLLs.
+    pub fn evict_cached_engine(&self, model_id: Option<&str>) {
+        let mut guard = self.cached_engine.lock().unwrap();
+        let should_drop = match (guard.as_ref(), model_id) {
+            (Some(_), None) => true,
+            (Some(cached), Some(target)) => cached.model_id == target,
+            (None, _) => false,
+        };
+        if should_drop {
+            *guard = None;
+        }
+    }
+
     pub fn pause_current(&self, app: &AppHandle) -> bool {
         let task = {
             let guard = self.active_task.lock().unwrap();

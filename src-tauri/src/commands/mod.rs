@@ -1,8 +1,8 @@
 use crate::{
-    asr::{AsrManager, TranscribeRequest, TranscriptSegment},
+    asr::{AsrEngineKind, AsrManager, TranscribeRequest, TranscriptSegment},
     db::{
-        compute_file_hash, CachedTranscriptMeta, Database, DecodedAudioInfo, RecentVideo,
-        StoredSegment,
+        compute_file_hash, CachedTranscriptMeta, CustomModelRecord, Database, DecodedAudioInfo,
+        ModelVersionRecord, RecentVideo, StoredSegment,
     },
     media::{
         audio_cache::AudioCacheManager,
@@ -12,7 +12,14 @@ use crate::{
         },
         range_server::MediaServerState,
     },
-    models::{ModelDownloader, ModelRegistry, ModelStatusDto},
+    models::{
+        hf_hub::{
+            build_hf_client, check_model_remote_version, format_size_label, infer_category,
+            inspect_huggingface_repo as hf_inspect_repo, slugify_id_part, validate_hf_repo,
+            validate_hf_revision, validate_relative_path, HfRepoInspectResult, ModelFileSnapshot,
+        },
+        ModelCategory, ModelDownloader, ModelFileSpec, ModelRegistry, ModelStatusDto,
+    },
     nlp::furigana::{FuriganaEngine, FuriganaStatusDto, RubyToken},
 };
 use serde::{Deserialize, Serialize};
@@ -591,10 +598,393 @@ pub fn cancel_model_download(model_id: String, state: State<'_, AppState>) {
 
 #[tauri::command]
 pub fn delete_model(model_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    if state.asr.has_active_task() {
+        return Err("当前有正在进行的字幕识别任务，请先暂停或停止后再删除模型。".into());
+    }
+    state.asr.evict_cached_engine(Some(&model_id));
     state
         .registry
         .delete_model(&model_id)
         .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddHfModelRequest {
+    pub suggested_id: Option<String>,
+    pub name: String,
+    pub engine: AsrEngineKind,
+    pub precision: String,
+    pub hf_repo: String,
+    pub hf_revision: String,
+    pub commit_sha: Option<String>,
+    pub entry_file: String,
+    pub files: Vec<ModelFileSpec>,
+    pub file_snapshots: Option<Vec<ModelFileSnapshot>>,
+    pub total_bytes: u64,
+    pub default_language_hint: Option<String>,
+    pub pin_version: bool,
+    pub start_download: bool,
+}
+
+fn engine_slug(engine: &AsrEngineKind) -> &'static str {
+    match engine {
+        AsrEngineKind::WhisperRs => "whisper-rs",
+        AsrEngineKind::SensevoiceSmall => "sensevoice-small",
+        AsrEngineKind::ParakeetTdt => "parakeet-tdt",
+        AsrEngineKind::Qwen3Asr => "qwen3-asr",
+        AsrEngineKind::TinyAsr => "tiny-asr",
+    }
+}
+
+fn category_slug(category: &ModelCategory) -> &'static str {
+    match category {
+        ModelCategory::Small => "small",
+        ModelCategory::Medium => "medium",
+        ModelCategory::Large => "large",
+        ModelCategory::Vad => "vad",
+    }
+}
+
+#[tauri::command]
+pub async fn inspect_huggingface_repo(
+    input: String,
+    revision: Option<String>,
+) -> Result<HfRepoInspectResult, String> {
+    hf_inspect_repo(&input, revision.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_huggingface_model(
+    req: AddHfModelRequest,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ModelsOverview, String> {
+    validate_hf_repo(&req.hf_repo).map_err(|e| e.to_string())?;
+    let rev = if req.hf_revision.trim().is_empty() {
+        "main".to_string()
+    } else {
+        req.hf_revision.trim().to_string()
+    };
+    validate_hf_revision(&rev).map_err(|e| e.to_string())?;
+
+    if req.files.is_empty() {
+        return Err("模型文件列表不能为空。".into());
+    }
+    for spec in &req.files {
+        validate_hf_repo(&spec.hf_repo).map_err(|e| e.to_string())?;
+        validate_relative_path(&spec.hf_path).map_err(|e| e.to_string())?;
+        validate_relative_path(&spec.filename).map_err(|e| e.to_string())?;
+    }
+    if !req.entry_file.is_empty() {
+        validate_relative_path(&req.entry_file).map_err(|e| e.to_string())?;
+    }
+
+    let raw_id = req
+        .suggested_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            let slug = slugify_id_part(s);
+            if slug.starts_with("hf-") {
+                slug
+            } else {
+                format!("hf-{slug}")
+            }
+        })
+        .unwrap_or_else(|| {
+            let first_file = &req.files[0].filename;
+            slugify_id_part(&format!("hf-{}-{first_file}", req.hf_repo))
+        });
+
+    if raw_id.is_empty() || raw_id == "hf-" {
+        return Err("无法为该模型生成有效的 ID。".into());
+    }
+
+    let display_name = req.name.trim();
+    let final_name = if display_name.is_empty() {
+        req.files[0].filename.clone()
+    } else {
+        display_name.to_string()
+    };
+
+    let category = infer_category(req.total_bytes);
+    let lang_hint = req
+        .default_language_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .map(ToOwned::to_owned);
+    let short_lang_hint = match lang_hint.as_deref() {
+        Some(code) => format!("HF · {}", code.to_uppercase()),
+        None => "HF · 自定义".to_string(),
+    };
+    let supported_languages = match lang_hint.as_deref() {
+        Some(code) => format!("HuggingFace 自定义模型（默认语言: {code}）"),
+        None => "多语种 / 由模型自身决定".to_string(),
+    };
+    let ram_hint = match category {
+        ModelCategory::Small => "0.3 - 0.9 GB",
+        ModelCategory::Medium => "1.0 - 1.5 GB",
+        ModelCategory::Large => "1.5 - 2.4 GB",
+        ModelCategory::Vad => "< 0.2 GB",
+    }
+    .to_string();
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let files_json = serde_json::to_string(&req.files).map_err(|e| e.to_string())?;
+    let record = CustomModelRecord {
+        id: raw_id.clone(),
+        name: final_name,
+        engine: engine_slug(&req.engine).to_string(),
+        category: category_slug(&category).to_string(),
+        precision: if req.precision.trim().is_empty() {
+            "CUSTOM".to_string()
+        } else {
+            req.precision.trim().to_string()
+        },
+        supported_languages,
+        short_lang_hint,
+        default_language_hint: lang_hint,
+        description: format!("来自 HuggingFace 仓库 {}（{}）。", req.hf_repo, rev),
+        size_label: format_size_label(req.total_bytes),
+        ram_hint,
+        recommended_for: format!("来源: {}", req.hf_repo),
+        entry_file: req.entry_file.clone(),
+        files_json,
+        hf_repo: req.hf_repo.clone(),
+        hf_revision: rev.clone(),
+        created_at: now.clone(),
+    };
+
+    state
+        .registry
+        .add_custom_model(record)
+        .map_err(|e| e.to_string())?;
+
+    // Seed version metadata row (preserving pin choice immediately)
+    let installed_files_json = req
+        .file_snapshots
+        .as_ref()
+        .and_then(|s| serde_json::to_string(s).ok())
+        .unwrap_or_else(|| "[]".into());
+    let ver = ModelVersionRecord {
+        model_id: raw_id.clone(),
+        hf_repo: req.hf_repo.clone(),
+        tracked_revision: rev,
+        pinned: req.pin_version,
+        installed_commit_sha: if req.start_download {
+            req.commit_sha.clone()
+        } else {
+            None
+        },
+        installed_files_json: if req.start_download {
+            installed_files_json
+        } else {
+            "[]".into()
+        },
+        installed_at: now,
+        backup_commit_sha: None,
+        backup_dir_name: None,
+        backup_bytes: 0,
+        remote_commit_sha: req.commit_sha.clone(),
+        remote_checked_at: None,
+        has_update: false,
+    };
+    let _ = state.db.upsert_model_version(&ver);
+
+    if req.start_download {
+        state
+            .downloader
+            .start_download_pinned(
+                app,
+                Arc::clone(&state.registry),
+                raw_id,
+                req.commit_sha,
+                req.file_snapshots,
+            )
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(build_models_overview(&state.registry))
+}
+
+#[tauri::command]
+pub fn remove_custom_model(
+    model_id: String,
+    state: State<'_, AppState>,
+) -> Result<ModelsOverview, String> {
+    if state.asr.has_active_task() {
+        return Err("当前有正在进行的字幕识别任务，请先暂停或停止后再移除模型。".into());
+    }
+    state.downloader.cancel(&model_id);
+    state.asr.evict_cached_engine(Some(&model_id));
+    state
+        .registry
+        .remove_custom_model(&model_id, true)
+        .map_err(|e| e.to_string())?;
+    Ok(build_models_overview(&state.registry))
+}
+
+#[tauri::command]
+pub async fn check_model_updates(
+    model_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ModelsOverview, String> {
+    let client = build_hf_client().map_err(|e| e.to_string())?;
+    let is_single = model_id.is_some();
+    let targets = match model_id {
+        Some(id) => state
+            .registry
+            .get_model(&id)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        None => state
+            .registry
+            .all_models()
+            .into_iter()
+            .filter(|m| m.hf_repo.is_some() && state.registry.is_model_ready(m).0)
+            .collect::<Vec<_>>(),
+    };
+
+    let mut errors = Vec::new();
+    for model in targets {
+        let Some(hf_repo) = model.hf_repo.as_deref() else {
+            continue;
+        };
+        let existing_ver = state.db.get_model_version(&model.id).ok().flatten();
+        let tracked_rev = existing_ver
+            .as_ref()
+            .map(|v| v.tracked_revision.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| model.hf_revision.clone());
+        let pinned = existing_ver.as_ref().map(|v| v.pinned).unwrap_or(false);
+        let installed_snaps: Option<Vec<ModelFileSnapshot>> = existing_ver
+            .as_ref()
+            .and_then(|v| serde_json::from_str(&v.installed_files_json).ok())
+            .filter(|v: &Vec<ModelFileSnapshot>| !v.is_empty());
+        let local_sizes = state.registry.list_model_file_sizes(&model.id);
+
+        match check_model_remote_version(
+            &client,
+            hf_repo,
+            &tracked_rev,
+            &model.files,
+            installed_snaps.as_deref(),
+            &local_sizes,
+            pinned,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                let now = chrono::Utc::now().to_rfc3339();
+                let updated = ModelVersionRecord {
+                    model_id: model.id.clone(),
+                    hf_repo: hf_repo.to_string(),
+                    tracked_revision: tracked_rev,
+                    pinned,
+                    installed_commit_sha: existing_ver
+                        .as_ref()
+                        .and_then(|v| v.installed_commit_sha.clone()),
+                    installed_files_json: existing_ver
+                        .as_ref()
+                        .map(|v| v.installed_files_json.clone())
+                        .unwrap_or_else(|| "[]".into()),
+                    installed_at: existing_ver
+                        .as_ref()
+                        .map(|v| v.installed_at.clone())
+                        .unwrap_or_else(|| now.clone()),
+                    backup_commit_sha: existing_ver
+                        .as_ref()
+                        .and_then(|v| v.backup_commit_sha.clone()),
+                    backup_dir_name: existing_ver
+                        .as_ref()
+                        .and_then(|v| v.backup_dir_name.clone()),
+                    backup_bytes: existing_ver.as_ref().map(|v| v.backup_bytes).unwrap_or(0),
+                    remote_commit_sha: Some(outcome.commit_sha),
+                    remote_checked_at: Some(now),
+                    has_update: outcome.has_update,
+                };
+                let _ = state.db.upsert_model_version(&updated);
+            }
+            Err(err) => {
+                tracing::warn!("Failed to check HF update for {}: {}", model.id, err);
+                errors.push(format!("{}: {}", model.name, err));
+            }
+        }
+    }
+
+    // If checking a single model explicitly failed, surface the error directly.
+    if is_single && !errors.is_empty() {
+        return Err(errors.remove(0));
+    }
+
+    Ok(build_models_overview(&state.registry))
+}
+
+#[tauri::command]
+pub async fn upgrade_model(
+    model_id: String,
+    keep_backup: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ModelsOverview, String> {
+    state
+        .downloader
+        .start_upgrade(
+            app,
+            Arc::clone(&state.registry),
+            Arc::clone(&state.asr),
+            model_id,
+            keep_backup,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(build_models_overview(&state.registry))
+}
+
+#[tauri::command]
+pub fn set_model_version_pin(
+    model_id: String,
+    pinned: bool,
+    state: State<'_, AppState>,
+) -> Result<ModelsOverview, String> {
+    state
+        .registry
+        .set_model_version_pin(&model_id, pinned)
+        .map_err(|e| e.to_string())?;
+    Ok(build_models_overview(&state.registry))
+}
+
+#[tauri::command]
+pub fn rollback_model_version(
+    model_id: String,
+    state: State<'_, AppState>,
+) -> Result<ModelsOverview, String> {
+    if state.asr.has_active_task() {
+        return Err("当前有正在进行的字幕识别任务，请先暂停或停止后再回滚模型。".into());
+    }
+    if state.downloader.has_active_downloads() {
+        return Err("当前有模型正在下载，请等待下载完成或取消后再回滚。".into());
+    }
+    state.asr.evict_cached_engine(Some(&model_id));
+    state
+        .registry
+        .rollback_model_version(&model_id)
+        .map_err(|e| e.to_string())?;
+    Ok(build_models_overview(&state.registry))
+}
+
+#[tauri::command]
+pub fn cleanup_model_backup(
+    model_id: String,
+    state: State<'_, AppState>,
+) -> Result<ModelsOverview, String> {
+    state
+        .registry
+        .cleanup_model_backup(&model_id)
+        .map_err(|e| e.to_string())?;
+    Ok(build_models_overview(&state.registry))
 }
 
 #[tauri::command]

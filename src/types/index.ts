@@ -140,6 +140,61 @@ export interface RecentVideo {
   cached_models: string[];
 }
 
+export interface ModelFileSpec {
+  filename: string;
+  hf_repo: string;
+  hf_path: string;
+}
+
+export interface ModelFileSnapshot {
+  hf_path: string;
+  filename: string;
+  oid: string;
+  size: number;
+}
+
+export interface HfModelCandidate {
+  suggested_id: string;
+  suggested_name: string;
+  engine: AsrEngineKind;
+  precision: string;
+  category: ModelCategory;
+  total_bytes: number;
+  size_label: string;
+  entry_file: string;
+  files: ModelFileSpec[];
+  file_snapshots: ModelFileSnapshot[];
+  hf_repo: string;
+  hf_revision: string;
+  commit_sha: string;
+  is_direct_match: boolean;
+}
+
+export interface HfRepoInspectResult {
+  repo_id: string;
+  revision: string;
+  commit_sha: string;
+  repo_url: string;
+  candidates: HfModelCandidate[];
+}
+
+export interface AddHfModelRequest {
+  suggested_id?: string | null;
+  name: string;
+  engine: AsrEngineKind;
+  precision: string;
+  hf_repo: string;
+  hf_revision: string;
+  commit_sha?: string | null;
+  entry_file: string;
+  files: ModelFileSpec[];
+  file_snapshots?: ModelFileSnapshot[] | null;
+  total_bytes: number;
+  default_language_hint?: string | null;
+  pin_version: boolean;
+  start_download: boolean;
+}
+
 export interface ModelStatusDto {
   id: string;
   name: string;
@@ -159,6 +214,16 @@ export interface ModelStatusDto {
   disk_bytes: number;
   local_path: string;
   is_custom_path: boolean;
+  is_custom_model: boolean;
+  hf_repo?: string | null;
+  tracked_revision?: string | null;
+  pinned: boolean;
+  installed_commit_sha?: string | null;
+  remote_commit_sha?: string | null;
+  has_update: boolean;
+  has_backup: boolean;
+  backup_bytes: number;
+  backup_commit_sha?: string | null;
 }
 
 export interface ModelsOverview {

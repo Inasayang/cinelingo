@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  AddHfModelRequest,
   AppUpdateInfo,
   AsrDoneEvent,
   AsrErrorEvent,
@@ -18,6 +19,7 @@ import type {
   ExportFormat,
   ExtractedSubtitleResult,
   FuriganaStatusDto,
+  HfRepoInspectResult,
   ModelDownloadProgressEvent,
   ModelsDirApplyResult,
   ModelsOverview,
@@ -222,6 +224,33 @@ export const api = {
 
   importLocalModel: (modelId: string, localPath: string) =>
     invoke<void>("import_local_model", { modelId, localPath }),
+
+  inspectHuggingfaceRepo: (input: string, revision?: string | null) =>
+    invoke<HfRepoInspectResult>("inspect_huggingface_repo", {
+      input,
+      revision: revision ?? null,
+    }),
+
+  addHuggingfaceModel: (req: AddHfModelRequest) =>
+    invoke<ModelsOverview>("add_huggingface_model", { req }),
+
+  removeCustomModel: (modelId: string) =>
+    invoke<ModelsOverview>("remove_custom_model", { modelId }),
+
+  checkModelUpdates: (modelId?: string | null) =>
+    invoke<ModelsOverview>("check_model_updates", { modelId: modelId ?? null }),
+
+  upgradeModel: (modelId: string, keepBackup: boolean) =>
+    invoke<ModelsOverview>("upgrade_model", { modelId, keepBackup }),
+
+  setModelVersionPin: (modelId: string, pinned: boolean) =>
+    invoke<ModelsOverview>("set_model_version_pin", { modelId, pinned }),
+
+  rollbackModelVersion: (modelId: string) =>
+    invoke<ModelsOverview>("rollback_model_version", { modelId }),
+
+  cleanupModelBackup: (modelId: string) =>
+    invoke<ModelsOverview>("cleanup_model_backup", { modelId }),
 
   exportTranscript: (
     savePath: string,

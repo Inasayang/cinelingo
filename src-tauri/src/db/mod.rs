@@ -56,6 +56,44 @@ pub struct DecodedAudioInfo {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomModelRecord {
+    pub id: String,
+    pub name: String,
+    pub engine: String,
+    pub category: String,
+    pub precision: String,
+    pub supported_languages: String,
+    pub short_lang_hint: String,
+    pub default_language_hint: Option<String>,
+    pub description: String,
+    pub size_label: String,
+    pub ram_hint: String,
+    pub recommended_for: String,
+    pub entry_file: String,
+    pub files_json: String,
+    pub hf_repo: String,
+    pub hf_revision: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelVersionRecord {
+    pub model_id: String,
+    pub hf_repo: String,
+    pub tracked_revision: String,
+    pub pinned: bool,
+    pub installed_commit_sha: Option<String>,
+    pub installed_files_json: String,
+    pub installed_at: String,
+    pub backup_commit_sha: Option<String>,
+    pub backup_dir_name: Option<String>,
+    pub backup_bytes: u64,
+    pub remote_commit_sha: Option<String>,
+    pub remote_checked_at: Option<String>,
+    pub has_update: bool,
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
 }
@@ -131,12 +169,286 @@ impl Database {
                 file_size_bytes INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS custom_models (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                engine TEXT NOT NULL,
+                category TEXT NOT NULL,
+                precision TEXT NOT NULL,
+                supported_languages TEXT NOT NULL,
+                short_lang_hint TEXT NOT NULL,
+                default_language_hint TEXT,
+                description TEXT NOT NULL,
+                size_label TEXT NOT NULL,
+                ram_hint TEXT NOT NULL,
+                recommended_for TEXT NOT NULL,
+                entry_file TEXT NOT NULL,
+                files_json TEXT NOT NULL,
+                hf_repo TEXT NOT NULL,
+                hf_revision TEXT NOT NULL DEFAULT 'main',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS model_versions (
+                model_id TEXT PRIMARY KEY,
+                hf_repo TEXT NOT NULL,
+                tracked_revision TEXT NOT NULL DEFAULT 'main',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                installed_commit_sha TEXT,
+                installed_files_json TEXT NOT NULL,
+                installed_at TEXT NOT NULL,
+                backup_commit_sha TEXT,
+                backup_dir_name TEXT,
+                backup_bytes INTEGER NOT NULL DEFAULT 0,
+                remote_commit_sha TEXT,
+                remote_checked_at TEXT,
+                has_update INTEGER NOT NULL DEFAULT 0
+            );
             ",
+        )?;
+
+        Self::ensure_column_exists(
+            &conn,
+            "custom_models",
+            "hf_revision",
+            "TEXT NOT NULL DEFAULT 'main'",
         )?;
 
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn ensure_column_exists(
+        conn: &Connection,
+        table: &str,
+        column: &str,
+        definition: &str,
+    ) -> Result<()> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let exists = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|name| name == column);
+        drop(stmt);
+        if !exists {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_custom_models(&self) -> Result<Vec<CustomModelRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, engine, category, precision, supported_languages,
+                    short_lang_hint, default_language_hint, description, size_label,
+                    ram_hint, recommended_for, entry_file, files_json, hf_repo,
+                    hf_revision, created_at
+             FROM custom_models
+             ORDER BY created_at DESC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(CustomModelRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    engine: row.get(2)?,
+                    category: row.get(3)?,
+                    precision: row.get(4)?,
+                    supported_languages: row.get(5)?,
+                    short_lang_hint: row.get(6)?,
+                    default_language_hint: row.get(7)?,
+                    description: row.get(8)?,
+                    size_label: row.get(9)?,
+                    ram_hint: row.get(10)?,
+                    recommended_for: row.get(11)?,
+                    entry_file: row.get(12)?,
+                    files_json: row.get(13)?,
+                    hf_repo: row.get(14)?,
+                    hf_revision: row.get(15)?,
+                    created_at: row.get(16)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_custom_model(&self, record: &CustomModelRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO custom_models (
+                id, name, engine, category, precision, supported_languages,
+                short_lang_hint, default_language_hint, description, size_label,
+                ram_hint, recommended_for, entry_file, files_json, hf_repo,
+                hf_revision, created_at
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                engine = excluded.engine,
+                category = excluded.category,
+                precision = excluded.precision,
+                supported_languages = excluded.supported_languages,
+                short_lang_hint = excluded.short_lang_hint,
+                default_language_hint = excluded.default_language_hint,
+                description = excluded.description,
+                size_label = excluded.size_label,
+                ram_hint = excluded.ram_hint,
+                recommended_for = excluded.recommended_for,
+                entry_file = excluded.entry_file,
+                files_json = excluded.files_json,
+                hf_repo = excluded.hf_repo,
+                hf_revision = excluded.hf_revision",
+            params![
+                record.id,
+                record.name,
+                record.engine,
+                record.category,
+                record.precision,
+                record.supported_languages,
+                record.short_lang_hint,
+                record.default_language_hint,
+                record.description,
+                record.size_label,
+                record.ram_hint,
+                record.recommended_for,
+                record.entry_file,
+                record.files_json,
+                record.hf_repo,
+                record.hf_revision,
+                record.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_custom_model(&self, model_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM custom_models WHERE id = ?1", params![model_id])?;
+        Ok(affected > 0)
+    }
+
+    pub fn get_model_version(&self, model_id: &str) -> Result<Option<ModelVersionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT model_id, hf_repo, tracked_revision, pinned, installed_commit_sha,
+                        installed_files_json, installed_at, backup_commit_sha, backup_dir_name,
+                        backup_bytes, remote_commit_sha, remote_checked_at, has_update
+                 FROM model_versions
+                 WHERE model_id = ?1",
+                params![model_id],
+                |row| {
+                    Ok(ModelVersionRecord {
+                        model_id: row.get(0)?,
+                        hf_repo: row.get(1)?,
+                        tracked_revision: row.get(2)?,
+                        pinned: row.get::<_, i64>(3)? != 0,
+                        installed_commit_sha: row.get(4)?,
+                        installed_files_json: row.get(5)?,
+                        installed_at: row.get(6)?,
+                        backup_commit_sha: row.get(7)?,
+                        backup_dir_name: row.get(8)?,
+                        backup_bytes: row.get::<_, i64>(9)?.max(0) as u64,
+                        remote_commit_sha: row.get(10)?,
+                        remote_checked_at: row.get(11)?,
+                        has_update: row.get::<_, i64>(12)? != 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_model_versions(&self) -> Result<Vec<ModelVersionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT model_id, hf_repo, tracked_revision, pinned, installed_commit_sha,
+                    installed_files_json, installed_at, backup_commit_sha, backup_dir_name,
+                    backup_bytes, remote_commit_sha, remote_checked_at, has_update
+             FROM model_versions",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ModelVersionRecord {
+                    model_id: row.get(0)?,
+                    hf_repo: row.get(1)?,
+                    tracked_revision: row.get(2)?,
+                    pinned: row.get::<_, i64>(3)? != 0,
+                    installed_commit_sha: row.get(4)?,
+                    installed_files_json: row.get(5)?,
+                    installed_at: row.get(6)?,
+                    backup_commit_sha: row.get(7)?,
+                    backup_dir_name: row.get(8)?,
+                    backup_bytes: row.get::<_, i64>(9)?.max(0) as u64,
+                    remote_commit_sha: row.get(10)?,
+                    remote_checked_at: row.get(11)?,
+                    has_update: row.get::<_, i64>(12)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_model_version(&self, record: &ModelVersionRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO model_versions (
+                model_id, hf_repo, tracked_revision, pinned, installed_commit_sha,
+                installed_files_json, installed_at, backup_commit_sha, backup_dir_name,
+                backup_bytes, remote_commit_sha, remote_checked_at, has_update
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12, ?13
+             )
+             ON CONFLICT(model_id) DO UPDATE SET
+                hf_repo = excluded.hf_repo,
+                tracked_revision = excluded.tracked_revision,
+                pinned = excluded.pinned,
+                installed_commit_sha = excluded.installed_commit_sha,
+                installed_files_json = excluded.installed_files_json,
+                installed_at = excluded.installed_at,
+                backup_commit_sha = excluded.backup_commit_sha,
+                backup_dir_name = excluded.backup_dir_name,
+                backup_bytes = excluded.backup_bytes,
+                remote_commit_sha = excluded.remote_commit_sha,
+                remote_checked_at = excluded.remote_checked_at,
+                has_update = excluded.has_update",
+            params![
+                record.model_id,
+                record.hf_repo,
+                record.tracked_revision,
+                if record.pinned { 1_i64 } else { 0_i64 },
+                record.installed_commit_sha,
+                record.installed_files_json,
+                record.installed_at,
+                record.backup_commit_sha,
+                record.backup_dir_name,
+                record.backup_bytes as i64,
+                record.remote_commit_sha,
+                record.remote_checked_at,
+                if record.has_update { 1_i64 } else { 0_i64 },
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_model_version(&self, model_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "DELETE FROM model_versions WHERE model_id = ?1",
+            params![model_id],
+        )?;
+        Ok(affected > 0)
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
@@ -920,6 +1232,110 @@ mod tests {
         assert!(!db.delete_recent_video(hash).unwrap());
         assert!(db.list_recent_videos(20).unwrap().is_empty());
         assert_eq!(db.list_video_transcripts(hash).unwrap().len(), 2);
+
+        drop(db);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_custom_models_and_model_versions_crud_and_migration() {
+        let tmp = std::env::temp_dir().join(format!(
+            "cinelingo_db_hf_test_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+
+        // Simulate a legacy DB whose custom_models table predates hf_revision
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE custom_models (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    engine TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    precision TEXT NOT NULL,
+                    supported_languages TEXT NOT NULL,
+                    short_lang_hint TEXT NOT NULL,
+                    default_language_hint TEXT,
+                    description TEXT NOT NULL,
+                    size_label TEXT NOT NULL,
+                    ram_hint TEXT NOT NULL,
+                    recommended_for TEXT NOT NULL,
+                    entry_file TEXT NOT NULL,
+                    files_json TEXT NOT NULL,
+                    hf_repo TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&tmp).unwrap();
+
+        let rec = CustomModelRecord {
+            id: "hf-test-whisper".into(),
+            name: "Test Whisper".into(),
+            engine: "whisper-rs".into(),
+            category: "small".into(),
+            precision: "Q5_0".into(),
+            supported_languages: "Multilingual".into(),
+            short_lang_hint: "Multi".into(),
+            default_language_hint: Some("en".into()),
+            description: "desc".into(),
+            size_label: "~100 MB".into(),
+            ram_hint: "0.5 GB".into(),
+            recommended_for: "testing".into(),
+            entry_file: "ggml-test.bin".into(),
+            files_json: "[]".into(),
+            hf_repo: "ggerganov/whisper.cpp".into(),
+            hf_revision: "v1.7.0".into(),
+            created_at: "2026-12-31T00:00:00Z".into(),
+        };
+        db.upsert_custom_model(&rec).unwrap();
+
+        let list = db.list_custom_models().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "hf-test-whisper");
+        assert_eq!(list[0].hf_revision, "v1.7.0");
+
+        let mut updated = rec.clone();
+        updated.name = "Test Whisper Updated".into();
+        updated.hf_revision = "main".into();
+        db.upsert_custom_model(&updated).unwrap();
+        assert_eq!(db.list_custom_models().unwrap()[0].name, "Test Whisper Updated");
+        assert_eq!(db.list_custom_models().unwrap()[0].hf_revision, "main");
+
+        let ver = ModelVersionRecord {
+            model_id: "hf-test-whisper".into(),
+            hf_repo: "ggerganov/whisper.cpp".into(),
+            tracked_revision: "main".into(),
+            pinned: false,
+            installed_commit_sha: Some("7a3f9c2".repeat(5) + "12345"),
+            installed_files_json: "[{\"hf_path\":\"ggml-test.bin\",\"filename\":\"ggml-test.bin\",\"oid\":\"abc\",\"size\":123}]".into(),
+            installed_at: "2026-12-31T00:00:00Z".into(),
+            backup_commit_sha: Some("1111111".into()),
+            backup_dir_name: Some(".backup-1111111".into()),
+            backup_bytes: 1024,
+            remote_commit_sha: Some("2222222".into()),
+            remote_checked_at: Some("2026-12-31T01:00:00Z".into()),
+            has_update: true,
+        };
+        db.upsert_model_version(&ver).unwrap();
+
+        let loaded = db.get_model_version("hf-test-whisper").unwrap().unwrap();
+        assert!(loaded.has_update);
+        assert!(!loaded.pinned);
+        assert_eq!(loaded.backup_bytes, 1024);
+        assert_eq!(loaded.backup_dir_name.as_deref(), Some(".backup-1111111"));
+        assert_eq!(db.list_model_versions().unwrap().len(), 1);
+
+        assert!(db.delete_model_version("hf-test-whisper").unwrap());
+        assert!(!db.delete_model_version("hf-test-whisper").unwrap());
+        assert!(db.get_model_version("hf-test-whisper").unwrap().is_none());
+
+        assert!(db.delete_custom_model("hf-test-whisper").unwrap());
+        assert!(!db.delete_custom_model("hf-test-whisper").unwrap());
+        assert!(db.list_custom_models().unwrap().is_empty());
 
         drop(db);
         let _ = std::fs::remove_file(&tmp);
