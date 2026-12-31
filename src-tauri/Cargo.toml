@@ -1,6 +1,6 @@
 [package]
 name = "cine-lingo"
-version = "0.4.0"
+version = "0.5.0"
 description = "Windows desktop language learning app with local video playback and offline Rust ASR (whisper-rs, SenseVoice-Small, Parakeet TDT v3 & Qwen3-ASR)"
 authors = ["CineLingo"]
 edition = "2021"
