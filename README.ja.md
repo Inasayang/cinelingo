@@ -24,15 +24,16 @@
 
 ## 主な機能
 
-- **純 Rust ローカル再生＆2段階分離パイプライン（Python / 外部 FFmpeg 不要）**：内蔵 Axum HTTP `206 Partial Content` サーバーにより大容量動画も瞬時にシーク可能。**Step 1（音声デコード → 16 kHz WAV キャッシュ）** と **Step 2（Silero VAD + オフライン ASR）** を分離し、モデル切り替えや再試行時の再デコードを不要にします。
-- **5 つのオフライン ASR エンジン（内蔵 ASR モデル 11 種 + VAD）**：
+- **純 Rust ローカル再生＆2段階分離パイプライン（Python / 外部 FFmpeg 不要）**：内蔵 Axum HTTP `206 Partial Content` サーバーにより大容量動画も瞬時にシーク可能。**Step 1（音声デコード → 80 Hz ハイパス + ノイズゲート付 RMS AGC + ソフトリミッター → 16 kHz WAV キャッシュ）** と **Step 2（Silero VAD + オフライン ASR）** を分離し、モデル切り替えや再試行時の再デコードを不要にします。
+- **5 つのオフライン ASR エンジン（内蔵 ASR モデル 11 種 + VAD）と認識精度強化**：
   - **TinyASR（`tinyasr`、CPU SIMD）**：超軽量 INT4 パック（**英語+ 約33 MB** / **中国語 約37 MB** / **日本語 約39 MB**）
   - **SenseVoice-Small（INT8、DirectML GPU）** · **Parakeet TDT 0.6B v3（DirectML GPU）**
-  - **Whisper（`whisper-rs`、CUDA / Vulkan / CPU）**：Small、Large-v3-Turbo、Kotoba-Whisper v2.0（日本語特化）、Large-v3
+  - **Whisper（`whisper-rs`、CUDA / Vulkan / CPU）**：Small、Large-v3-Turbo、Kotoba-Whisper v2.0（日本語特化）、Large-v3（オプションで **Beam Search（`beam=5`）**＋温度フォールバック対応）
   - **Qwen3-ASR-0.6B（INT8）**：分離ディレクトリから `sherpa-onnx` を動的ロード
+  - **ホットワード / 固有名詞バイアシング**（Whisper `initial_prompt` / Qwen3-ASR `hotwords`）および全エンジン共通の**ハルシネーション除去＆無限ループ検出**
 - **日本語ふりがな（ルビ）表示**：純 Rust **Vibrato** 形態素解析エンジンを搭載し、「モデル管理 → VAD・辞書」から **UniDic（約24 MB・推奨）** / **IPADIC（約7.7 MB）** 辞書をオンデマンドでダウンロード可能。送り仮名の自動分離、中国語字幕の誤付与防止、字幕リスト・動画オーバーレイ両対応（単語ハイライトとクリックシークを維持）。
 - **インタラクティブ精聴ワークベンチ**：仮想スクロールと高精度オートスクロール、折りたたみ可能な 2 段階 ASR バー、一時停止/再開＆GPU 負荷制限（`100%/75%/50%/25%`）、`(モデル, 言語)` ごとの独立キャッシュ切り替え・削除、インライン編集/メモ/ブックマーク、`.srt` / `.vtt` / `.txt` / `.md` エクスポート対応。
-- **統合設定センター＆洗練された UI**：ダーク/ライトテーマ、中/英/日 UI 切替、検索・プレビュー対応システムフォント選択（仮想化済み）、モデルと `audio-cache` の保存先変更＆ドライブ間安全移行、Liquid Glass＋スプリングアニメーションを採用。
+- **統合設定センター＆コンパクトなカスタム UI**：Windows 標準タイトルバーを廃した `36px` カスタム Liquid Glass タイトルバー、ダーク/ライトテーマ、中/英/日 UI 切替、検索・プレビュー対応システムフォント選択（仮想化済み）、モデルと `audio-cache` の保存先変更＆ドライブ間安全移行を採用。
 
 ---
 
