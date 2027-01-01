@@ -1652,11 +1652,47 @@ export const TranscriptPanel: React.FC = React.memo(() => {
               onClose={() => setProofreadOpen(false)}
               className="w-80 p-3"
             >
-              <div className="space-y-2">
-                <div>
-                  <label className="mb-0.5 block text-[10px] font-medium text-muted dark:text-white/60">
-                    {t("transcript.proofreadBaseUrl")}
-                  </label>
+              {(() => {
+                const providers = [
+                  { id: "ollama", label: "Ollama", meta: t("transcript.proofreadProviderLocalFree"), baseUrl: "http://localhost:11434/v1", model: "qwen2.5:7b" },
+                  { id: "lmstudio", label: "LM Studio", meta: t("transcript.proofreadProviderLocalFree"), baseUrl: "http://localhost:1234/v1", model: "local-model" },
+                  { id: "gemini", label: "Google Gemini", meta: t("transcript.proofreadProviderFreeTier"), baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+                  { id: "groq", label: "Groq", meta: t("transcript.proofreadProviderFreeTier"), baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+                  { id: "siliconflow", label: "SiliconFlow", meta: t("transcript.proofreadProviderFreeTier"), baseUrl: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-7B-Instruct" },
+                  { id: "openrouter", label: "OpenRouter", meta: t("transcript.proofreadProviderFreeTier"), baseUrl: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.3-70b-instruct:free" },
+                  { id: "deepseek", label: "DeepSeek", meta: t("transcript.proofreadProviderPaid"), baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+                  { id: "dashscope", label: "Qwen (DashScope)", meta: t("transcript.proofreadProviderPaid"), baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+                  { id: "openai", label: "OpenAI", meta: t("transcript.proofreadProviderPaid"), baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+                ];
+                let normUrl = llmBaseUrl.trim(); while (normUrl.endsWith("/")) normUrl = normUrl.slice(0, -1); const matched = providers.find((p) => p.baseUrl === normUrl);
+                const presetOptions: AnimatedSelectOption<string>[] = [
+                  ...providers.map((p) => ({ value: p.id, label: p.label, meta: p.meta })),
+                  { value: "custom", label: t("transcript.proofreadProviderCustom") },
+                ];
+                return (
+                  <div className="space-y-2">
+                    <div>
+                      <label className="mb-0.5 block text-[10px] font-medium text-muted dark:text-white/60">
+                        {t("transcript.proofreadProvider")}
+                      </label>
+                      <AnimatedSelect
+                        value={matched?.id ?? "custom"}
+                        onChange={(id) => {
+                          const p = providers.find((item) => item.id === id);
+                          if (p) {
+                            setLlmBaseUrl(p.baseUrl);
+                            setLlmModel(p.model);
+                          }
+                        }}
+                        options={presetOptions}
+                        className="w-full"
+                        menuMinWidth={270}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[10px] font-medium text-muted dark:text-white/60">
+                        {t("transcript.proofreadBaseUrl")}
+                      </label>
                   <input
                     type="text"
                     value={llmBaseUrl}
@@ -1719,7 +1755,9 @@ export const TranscriptPanel: React.FC = React.memo(() => {
                     {proofreadError}
                   </p>
                 )}
-              </div>
+                  </div>
+                );
+              })()}
             </AnimatedDropdown>
           </div>
 
