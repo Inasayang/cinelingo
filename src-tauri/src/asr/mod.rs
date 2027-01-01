@@ -2,6 +2,7 @@ pub mod denoise;
 pub mod hallucination;
 pub mod overlap;
 pub mod parakeet_engine;
+pub mod postprocess;
 pub mod qwen3_engine;
 pub mod sensevoice;
 pub mod tinyasr_engine;
@@ -1180,6 +1181,7 @@ fn run_pipeline(
             } else {
                 seg
             };
+            let seg = postprocess::postprocess_segment(seg);
             prev_emitted_seg = Some(seg.clone());
             let segment_index = next_index;
             next_index += 1;
