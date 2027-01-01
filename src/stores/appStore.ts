@@ -32,6 +32,8 @@ const DIARIZATION_MODEL_STORAGE_KEY = "cinelingo_diarization_model_id";
 const LLM_BASE_URL_STORAGE_KEY = "cinelingo_llm_base_url";
 const LLM_MODEL_STORAGE_KEY = "cinelingo_llm_model";
 const LLM_API_KEY_STORAGE_KEY = "cinelingo_llm_api_key";
+const OVERLAY_SUBTITLE_SCALE_STORAGE_KEY = "cinelingo_overlay_subtitle_scale";
+const TRANSCRIPT_SUBTITLE_SCALE_STORAGE_KEY = "cinelingo_transcript_subtitle_scale";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -229,6 +231,12 @@ export function applyLocaleToDom(locale: UiLocale): void {
   }
 }
 
+function readScale(key: string): number { if (typeof window === "undefined") return 100; try { const r = Number(window.localStorage.getItem(key)); if (Number.isFinite(r) && r >= 75 && r <= 180) return Math.round(r); } catch {} return 100; }
+export function readInitialOverlaySubtitleScale(): number { return readScale(OVERLAY_SUBTITLE_SCALE_STORAGE_KEY); }
+export function readInitialTranscriptSubtitleScale(): number { return readScale(TRANSCRIPT_SUBTITLE_SCALE_STORAGE_KEY); }
+function applyScale(cssVar: string, key: string, pct: number): void { const c = Math.max(75, Math.min(180, Math.round(pct))); if (typeof document !== "undefined") { const v = String(c / 100); if (document.documentElement.style.getPropertyValue(cssVar) !== v) document.documentElement.style.setProperty(cssVar, v); } if (typeof window !== "undefined") { try { window.localStorage.setItem(key, String(c)); } catch {} } }
+export function applyOverlaySubtitleScaleToDom(p: number): void { applyScale("--overlay-subtitle-scale", OVERLAY_SUBTITLE_SCALE_STORAGE_KEY, p); }
+export function applyTranscriptSubtitleScaleToDom(p: number): void { applyScale("--transcript-subtitle-scale", TRANSCRIPT_SUBTITLE_SCALE_STORAGE_KEY, p); }
 export function applyFontToDom(fontFamily: string): void {
   const trimmed = fontFamily.trim();
   if (typeof document !== "undefined") {
@@ -318,6 +326,8 @@ interface AppStoreState {
   llmBaseUrl: string;
   llmModel: string;
   llmApiKey: string;
+  overlaySubtitleScale: number;
+  transcriptSubtitleScale: number;
   minimizeToTray: boolean;
   toasts: ToastItem[];
   gpuLoadLimitPercent: number;
@@ -389,6 +399,8 @@ interface AppStoreState {
   setLlmBaseUrl: (url: string) => void;
   setLlmModel: (model: string) => void;
   setLlmApiKey: (key: string) => void;
+  setOverlaySubtitleScale: (percent: number) => void;
+  setTranscriptSubtitleScale: (percent: number) => void;
   setMinimizeToTray: (enabled: boolean) => void;
   pushToast: (toast: Omit<ToastItem, "id">) => void;
   dismissToast: (id: number) => void;
@@ -486,6 +498,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
   llmBaseUrl: readStorageString(LLM_BASE_URL_STORAGE_KEY, "http://localhost:11434/v1"),
   llmModel: readStorageString(LLM_MODEL_STORAGE_KEY, "qwen2.5:7b"),
   llmApiKey: readStorageString(LLM_API_KEY_STORAGE_KEY, ""),
+  overlaySubtitleScale: readInitialOverlaySubtitleScale(),
+  transcriptSubtitleScale: readInitialTranscriptSubtitleScale(),
   minimizeToTray: false,
   toasts: [],
   gpuLoadLimitPercent: 100,
@@ -753,6 +767,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
     }
     set({ llmApiKey });
   },
+  setOverlaySubtitleScale: (p) => { const c = Math.max(75, Math.min(180, Math.round(p))); applyOverlaySubtitleScaleToDom(c); set({ overlaySubtitleScale: c }); },
+  setTranscriptSubtitleScale: (p) => { const c = Math.max(75, Math.min(180, Math.round(p))); applyTranscriptSubtitleScaleToDom(c); set({ transcriptSubtitleScale: c }); },
   setMinimizeToTray: (minimizeToTray) => set({ minimizeToTray }),
   pushToast: (toast) => {
     const id = nextToastId++;

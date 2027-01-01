@@ -336,7 +336,8 @@ export const TranscriptRow: React.FC<TranscriptRowProps> = React.memo(
           </div>
         ) : showFurigana && rubyTokens ? (
           <div
-            className="text-sm leading-[2.15] text-black dark:text-white"
+            style={{ fontSize: "calc(0.875rem * var(--transcript-subtitle-scale, 1))" }}
+            className="leading-[2.15] text-black dark:text-white"
             onDoubleClick={() => onStartEdit(seg)}
           >
             {isActive ? (
@@ -365,7 +366,8 @@ export const TranscriptRow: React.FC<TranscriptRowProps> = React.memo(
           </div>
         ) : hasValidWords ? (
           <div
-            className="text-sm leading-relaxed text-black dark:text-white"
+            style={{ fontSize: "calc(0.875rem * var(--transcript-subtitle-scale, 1))" }}
+            className="leading-relaxed text-black dark:text-white"
             onDoubleClick={() => onStartEdit(seg)}
           >
             {isActive ? (
@@ -383,10 +385,16 @@ export const TranscriptRow: React.FC<TranscriptRowProps> = React.memo(
             {reflowedLines.map((line, lineIdx) => (
               <p
                 key={lineIdx}
+                style={{
+                  fontSize:
+                    lineIdx === 0
+                      ? "calc(0.875rem * var(--transcript-subtitle-scale, 1))"
+                      : "calc(0.75rem * var(--transcript-subtitle-scale, 1))",
+                }}
                 className={
                   lineIdx === 0
-                    ? "text-sm leading-relaxed text-black dark:text-white"
-                    : "mt-0.5 text-xs leading-relaxed text-muted dark:text-white/75"
+                    ? "leading-relaxed text-black dark:text-white"
+                    : "mt-0.5 leading-relaxed text-muted dark:text-white/75"
                 }
               >
                 {line}
@@ -397,7 +405,8 @@ export const TranscriptRow: React.FC<TranscriptRowProps> = React.memo(
           <p
             onClick={() => onSeek(seg.start)}
             onDoubleClick={() => onStartEdit(seg)}
-            className="cursor-pointer text-sm leading-relaxed text-black dark:text-white"
+            style={{ fontSize: "calc(0.875rem * var(--transcript-subtitle-scale, 1))" }}
+            className="cursor-pointer leading-relaxed text-black dark:text-white"
           >
             {seg.text}
           </p>

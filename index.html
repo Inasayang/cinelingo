@@ -23,6 +23,10 @@
               '"' + safe + '", "Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif'
             );
           }
+          var ovs = Number(localStorage.getItem("cinelingo_overlay_subtitle_scale"));
+          if (ovs >= 75 && ovs <= 180) document.documentElement.style.setProperty("--overlay-subtitle-scale", String(ovs / 100));
+          var trs = Number(localStorage.getItem("cinelingo_transcript_subtitle_scale"));
+          if (trs >= 75 && trs <= 180) document.documentElement.style.setProperty("--transcript-subtitle-scale", String(trs / 100));
         } catch (e) {}
       })();
     </script>

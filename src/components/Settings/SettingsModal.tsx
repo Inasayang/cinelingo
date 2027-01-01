@@ -92,6 +92,10 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const minimizeToTray = useAppStore((s) => s.minimizeToTray);
   const setMinimizeToTray = useAppStore((s) => s.setMinimizeToTray);
+  const overlaySubtitleScale = useAppStore((s) => s.overlaySubtitleScale);
+  const setOverlaySubtitleScale = useAppStore((s) => s.setOverlaySubtitleScale);
+  const transcriptSubtitleScale = useAppStore((s) => s.transcriptSubtitleScale);
+  const setTranscriptSubtitleScale = useAppStore((s) => s.setTranscriptSubtitleScale);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
 
   const [systemFonts, setSystemFonts] = useState<string[] | null>(
@@ -570,6 +574,32 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   }`}
                 />
               </button>
+            </SpotlightCard>
+
+            {/* Subtitle Font Sizes */}
+            <SpotlightCard className="space-y-3 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-charcoal dark:text-white">
+                <Type className="h-3.5 w-3.5 text-mint" />
+                <span>{t("settings.subtitleFontSizeLabel")}</span>
+              </div>
+              {[
+                { key: "overlay", label: t("settings.overlaySubtitleSizeLabel"), value: overlaySubtitleScale, setValue: setOverlaySubtitleScale, previewSize: "calc(1rem * var(--overlay-subtitle-scale, 1))" },
+                { key: "transcript", label: t("settings.transcriptSubtitleSizeLabel"), value: transcriptSubtitleScale, setValue: setTranscriptSubtitleScale, previewSize: "calc(0.875rem * var(--transcript-subtitle-scale, 1))" },
+              ].map((ctrl) => (
+                <div key={ctrl.key} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-muted dark:text-white/75">{ctrl.label}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => ctrl.setValue(ctrl.value - 5)} disabled={ctrl.value <= 75} className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-charcoal/15 bg-white text-xs font-semibold text-charcoal transition hover:border-mint hover:bg-mint/10 disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/60 dark:text-white">-</button>
+                      <span className="w-10 text-center font-mono text-[11px] text-charcoal tabular-nums dark:text-white">{ctrl.value}%</span>
+                      <button type="button" onClick={() => ctrl.setValue(ctrl.value + 5)} disabled={ctrl.value >= 180} className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-charcoal/15 bg-white text-xs font-semibold text-charcoal transition hover:border-mint hover:bg-mint/10 disabled:opacity-40 dark:border-muted/35 dark:bg-charcoal/60 dark:text-white">+</button>
+                      <button type="button" onClick={() => ctrl.setValue(100)} disabled={ctrl.value === 100} className="rounded-md border border-charcoal/15 px-1.5 py-0.5 text-[10px] text-muted transition hover:border-mint hover:text-black disabled:opacity-40 dark:border-muted/35 dark:text-white/60 dark:hover:text-white">{t("settings.subtitleFontSizeReset")}</button>
+                    </div>
+                  </div>
+                  <input type="range" min={75} max={180} step={5} value={ctrl.value} onChange={(e) => ctrl.setValue(Number(e.target.value))} className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-charcoal/15 accent-mint dark:bg-charcoal" />
+                  <div style={{ fontSize: ctrl.previewSize }} className="truncate rounded-lg bg-charcoal/[0.04] px-2.5 py-1 leading-relaxed text-charcoal dark:bg-white/[0.06] dark:text-white/90">{t("settings.subtitleFontSizePreview")}</div>
+                </div>
+              ))}
             </SpotlightCard>
 
             {/* Display Font Picker */}

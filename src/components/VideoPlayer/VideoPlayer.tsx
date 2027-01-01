@@ -795,7 +795,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
                 transition={TRANSITION_FAST}
               >
                 <div
-                  className={`liquid-glass-subtitle relative rounded-2xl border px-4.5 py-2 text-center text-base leading-relaxed font-medium text-white transition duration-200 ${
+                  style={{ fontSize: "calc(1rem * var(--overlay-subtitle-scale, 1))" }}
+                  className={`liquid-glass-subtitle relative rounded-2xl border px-4.5 py-2 text-center leading-relaxed font-medium text-white transition duration-200 ${
                     isDraggingSubtitle
                       ? "border-mint/70 ring-1 ring-mint/45"
                       : "border-white/15 hover:border-white/30"

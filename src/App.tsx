@@ -28,6 +28,8 @@ import { useI18n } from "./i18n";
 import { api, events, pickVideoFile } from "./services/tauri";
 import {
   applyFontToDom,
+  applyOverlaySubtitleScaleToDom,
+  applyTranscriptSubtitleScaleToDom,
   applyLocaleToDom,
   applyThemeToDom,
   useAppStore,
@@ -40,6 +42,8 @@ export const App: React.FC = () => {
   const { locale, t } = useI18n();
   const theme = useAppStore((s) => s.theme);
   const fontFamily = useAppStore((s) => s.fontFamily);
+  const overlaySubtitleScale = useAppStore((s) => s.overlaySubtitleScale);
+  const transcriptSubtitleScale = useAppStore((s) => s.transcriptSubtitleScale);
 
   const media = useAppStore((s) => s.media);
   const recentVideos = useAppStore((s) => s.recentVideos);
@@ -171,6 +175,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     applyFontToDom(fontFamily);
   }, [fontFamily]);
+
+  useEffect(() => { applyOverlaySubtitleScaleToDom(overlaySubtitleScale); }, [overlaySubtitleScale]);
+  useEffect(() => { applyTranscriptSubtitleScaleToDom(transcriptSubtitleScale); }, [transcriptSubtitleScale]);
 
   const handleOpenFileClick = useCallback(() => {
     void handleOpenFileDialog();
