@@ -21,6 +21,7 @@ const THEME_STORAGE_KEY = "cinelingo_theme";
 const LOCALE_STORAGE_KEY = "cinelingo_locale";
 const FONT_STORAGE_KEY = "cinelingo_font_family";
 const FURIGANA_STORAGE_KEY = "cinelingo_show_furigana";
+const WHISPER_BEAM_STORAGE_KEY = "cinelingo_whisper_beam_search";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -79,6 +80,16 @@ export function readInitialShowFurigana(): boolean {
   if (typeof window === "undefined") return false;
   try {
     return window.localStorage.getItem(FURIGANA_STORAGE_KEY) === "true";
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return false;
+}
+
+export function readInitialWhisperBeamSearch(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(WHISPER_BEAM_STORAGE_KEY) === "true";
   } catch {
     // Ignore storage access errors in restricted environments
   }
@@ -194,6 +205,7 @@ interface AppStoreState {
   selectedModelId: string;
   selectedLanguage: string;
   useGpu: boolean;
+  whisperBeamSearch: boolean;
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -252,6 +264,7 @@ interface AppStoreState {
   setSelectedModelId: (id: string) => void;
   setSelectedLanguage: (lang: string) => void;
   setUseGpu: (useGpu: boolean) => void;
+  setWhisperBeamSearch: (enabled: boolean) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -335,6 +348,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   selectedModelId: "sensevoice-small-int8",
   selectedLanguage: "auto",
   useGpu: true,
+  whisperBeamSearch: readInitialWhisperBeamSearch(),
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -478,6 +492,19 @@ export const useAppStore = create<AppStoreState>((set) => ({
   setSelectedModelId: (selectedModelId) => set({ selectedModelId }),
   setSelectedLanguage: (selectedLanguage) => set({ selectedLanguage }),
   setUseGpu: (useGpu) => set({ useGpu }),
+  setWhisperBeamSearch: (whisperBeamSearch) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          WHISPER_BEAM_STORAGE_KEY,
+          whisperBeamSearch ? "true" : "false"
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ whisperBeamSearch });
+  },
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>
     set((s) => {

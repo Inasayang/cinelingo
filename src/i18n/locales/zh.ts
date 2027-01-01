@@ -129,6 +129,11 @@ export const zh = {
   "transcript.langOptionCachedSuffix": " · 已有字幕",
   "transcript.gpuTitle": "当前：GPU 优先加速（ONNX 引擎直连 DirectML 显卡，失败自动回退 CPU）",
   "transcript.cpuTitle": "当前：强制使用 CPU 推理",
+  "transcript.beamSearchLabel": "Beam",
+  "transcript.beamSearchOnTitle":
+    "Whisper 高精度 Beam Search (beam=5) + 温度回退已开启（速度略慢，准确率与标点更稳）",
+  "transcript.beamSearchOffTitle":
+    "Whisper 快速 Greedy 解码 + 温度回退（点击切换为高精度 Beam Search）",
   "transcript.gpuLimitTitle":
     "GPU 占空比负载上限（支持识别中途实时调整，通过分片间休眠降低平均 GPU 占用与发热）",
   "transcript.gpuLimitAria": "GPU 负载上限",

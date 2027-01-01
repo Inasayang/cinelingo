@@ -94,6 +94,8 @@ pub struct TranscribeRequest {
     pub use_gpu: bool,
     #[serde(default)]
     pub gpu_load_limit_percent: Option<u8>,
+    #[serde(default)]
+    pub whisper_beam_search: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,6 +142,8 @@ pub trait AsrEngine: Send {
     fn is_using_gpu(&self) -> bool {
         false
     }
+
+    fn configure_whisper(&mut self, _opts: whisper_engine::WhisperDecodeOptions) {}
 }
 
 pub fn compute_throttle_sleep(infer_elapsed: Duration, load_limit_percent: u8) -> Duration {
@@ -946,6 +950,13 @@ fn run_pipeline(
     }
 
     let engine = &mut engine_guard.as_mut().unwrap().engine;
+    if model_info.engine == AsrEngineKind::WhisperRs {
+        engine.configure_whisper(whisper_engine::WhisperDecodeOptions {
+            use_beam_search: req.whisper_beam_search,
+            beam_size: 5,
+            temperature_fallback: true,
+        });
+    }
     let effective_language = if req.language.eq_ignore_ascii_case("auto") {
         model_info
             .default_language_hint

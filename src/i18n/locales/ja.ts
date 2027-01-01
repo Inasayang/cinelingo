@@ -142,6 +142,11 @@ export const ja: Record<TranslationKey, string> = {
   "transcript.gpuTitle":
     "現在：GPU優先アクセラレーション（ONNXはDirectML直結、失敗時は自動でCPUへフォールバック）",
   "transcript.cpuTitle": "現在：CPU 推論を強制",
+  "transcript.beamSearchLabel": "Beam",
+  "transcript.beamSearchOnTitle":
+    "Whisper 高精度 Beam Search (beam=5) + 温度フォールバック有効（やや低速・高精度）",
+  "transcript.beamSearchOffTitle":
+    "Whisper 高速 Greedy デコード + 温度フォールバック（クリックで Beam Search を有効化）",
   "transcript.gpuLimitTitle":
     "GPU負荷上限（認識中もリアルタイム変更可能・チャンク間休止でGPU使用率と発熱を抑制）",
   "transcript.gpuLimitAria": "GPU 負荷上限",

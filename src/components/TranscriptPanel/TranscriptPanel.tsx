@@ -78,6 +78,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const selectedModelId = useAppStore((s) => s.selectedModelId);
   const selectedLanguage = useAppStore((s) => s.selectedLanguage);
   const useGpu = useAppStore((s) => s.useGpu);
+  const whisperBeamSearch = useAppStore((s) => s.whisperBeamSearch);
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const activeTaskId = useAppStore((s) => s.activeTaskId);
   const asrStage = useAppStore((s) => s.asrStage);
@@ -108,6 +109,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
   const setUseGpu = useAppStore((s) => s.setUseGpu);
+  const setWhisperBeamSearch = useAppStore((s) => s.setWhisperBeamSearch);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
   const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
@@ -703,6 +705,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
         force_retranscribe: forceRetranscribe,
         use_gpu: useGpu,
         gpu_load_limit_percent: gpuLoadLimitPercent,
+        whisper_beam_search: whisperBeamSearch,
       });
       beginAsrTask(taskId);
     } catch (err) {
@@ -1171,6 +1174,29 @@ export const TranscriptPanel: React.FC = React.memo(() => {
             <Zap className="h-3.5 w-3.5" />
             <span>{useGpu ? "GPU" : "CPU"}</span>
           </button>
+
+          {/* Optional Whisper Beam Search toggle (temperature fallback is always enabled) */}
+          {selectedModel?.engine === "whisper-rs" && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setWhisperBeamSearch(!whisperBeamSearch)}
+              title={
+                whisperBeamSearch
+                  ? t("transcript.beamSearchOnTitle")
+                  : t("transcript.beamSearchOffTitle")
+              }
+              aria-pressed={whisperBeamSearch}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 disabled:opacity-50 ${
+                whisperBeamSearch
+                  ? "border-mint/70 bg-mint/15 text-charcoal hover:bg-mint/25 dark:border-mint/45 dark:bg-mint/15 dark:text-mint dark:hover:bg-mint/25"
+                  : "border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/65 dark:hover:text-white"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{t("transcript.beamSearchLabel")}</span>
+            </button>
+          )}
 
           {/* Dynamic GPU Load Limit selector (adjustable live mid-transcription) */}
           {useGpu && (

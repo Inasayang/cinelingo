@@ -14,11 +14,51 @@ use whisper_rs::{
     WhisperState,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhisperDecodeOptions {
+    pub use_beam_search: bool,
+    pub beam_size: i32,
+    pub temperature_fallback: bool,
+}
+
+impl Default for WhisperDecodeOptions {
+    fn default() -> Self {
+        Self {
+            use_beam_search: false,
+            beam_size: 5,
+            temperature_fallback: true,
+        }
+    }
+}
+
+#[cfg(feature = "whisper")]
+fn build_sampling_strategy(opts: WhisperDecodeOptions) -> SamplingStrategy {
+    if opts.use_beam_search {
+        SamplingStrategy::BeamSearch {
+            beam_size: opts.beam_size.clamp(1, 10),
+            patience: -1.0,
+        }
+    } else {
+        SamplingStrategy::Greedy { best_of: 1 }
+    }
+}
+
+#[cfg(feature = "whisper")]
+fn resolve_temperature_params(enable_fallback: bool) -> (f32, f32, f32, f32) {
+    if enable_fallback {
+        // Initial T=0.0, step +0.2 on high entropy (>2.4) or low logprob (<-1.0)
+        (0.0, 0.2, 2.4, -1.0)
+    } else {
+        (0.0, 0.0, 2.4, -1.0)
+    }
+}
+
 #[cfg(feature = "whisper")]
 pub struct WhisperEngine {
     state: WhisperState,
     _ctx: WhisperContext,
     using_gpu: bool,
+    decode_opts: WhisperDecodeOptions,
 }
 
 #[cfg(feature = "whisper")]
@@ -49,6 +89,7 @@ impl WhisperEngine {
             state,
             _ctx: ctx,
             using_gpu,
+            decode_opts: WhisperDecodeOptions::default(),
         })
     }
 }
@@ -71,6 +112,10 @@ impl AsrEngine for WhisperEngine {
         self.using_gpu
     }
 
+    fn configure_whisper(&mut self, opts: WhisperDecodeOptions) {
+        self.decode_opts = opts;
+    }
+
     fn transcribe_chunk(
         &mut self,
         samples_16k: &[f32],
@@ -85,7 +130,14 @@ impl AsrEngine for WhisperEngine {
             return Ok(Vec::new());
         }
 
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        let mut params = FullParams::new(build_sampling_strategy(self.decode_opts));
+        let (temperature, temp_inc, entropy_thold, logprob_thold) =
+            resolve_temperature_params(self.decode_opts.temperature_fallback);
+        params.set_temperature(temperature);
+        params.set_temperature_inc(temp_inc);
+        params.set_entropy_thold(entropy_thold);
+        params.set_logprob_thold(logprob_thold);
+
         let threads = std::thread::available_parallelism()
             .map(|n| (n.get() * 3 / 4).clamp(2, 8) as i32)
             .unwrap_or(4);
@@ -395,6 +447,27 @@ mod tests {
         assert_eq!(words.len(), 2);
         assert_eq!(words[0].word, "Hello,");
         assert_eq!(words[1].word, "world!");
+    }
+
+    #[cfg(feature = "whisper")]
+    #[test]
+    fn test_build_sampling_strategy_and_temp_fallback() {
+        match build_sampling_strategy(WhisperDecodeOptions::default()) {
+            SamplingStrategy::Greedy { best_of } => assert_eq!(best_of, 1),
+            _ => panic!("default should use Greedy"),
+        }
+        match build_sampling_strategy(WhisperDecodeOptions {
+            use_beam_search: true,
+            beam_size: 25,
+            temperature_fallback: true,
+        }) {
+            SamplingStrategy::BeamSearch { beam_size, .. } => assert_eq!(beam_size, 10),
+            _ => panic!("expected clamped BeamSearch"),
+        }
+        let (t0, inc, ent, lp) = resolve_temperature_params(true);
+        assert_eq!((t0, inc, ent, lp), (0.0, 0.2, 2.4, -1.0));
+        let (t0_off, inc_off, _, _) = resolve_temperature_params(false);
+        assert_eq!((t0_off, inc_off), (0.0, 0.0));
     }
 }
 

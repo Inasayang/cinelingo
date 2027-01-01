@@ -141,6 +141,11 @@ export const en: Record<TranslationKey, string> = {
   "transcript.gpuTitle":
     "Current: GPU-first acceleration (DirectML for ONNX, auto-fallback to CPU)",
   "transcript.cpuTitle": "Current: Force CPU inference",
+  "transcript.beamSearchLabel": "Beam",
+  "transcript.beamSearchOnTitle":
+    "Whisper Beam Search (beam=5) + temperature fallback enabled (higher accuracy, slightly slower)",
+  "transcript.beamSearchOffTitle":
+    "Whisper fast Greedy decoding + temperature fallback (click to enable Beam Search)",
   "transcript.gpuLimitTitle":
     "GPU duty-cycle load limit (adjustable live mid-transcription to lower GPU load & heat)",
   "transcript.gpuLimitAria": "GPU load limit",
