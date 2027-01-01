@@ -54,6 +54,8 @@ pub struct VadConfig {
     pub min_silence_ms: usize,
     pub speech_pad_ms: usize,
     pub max_segment_sec: f64,
+    /// Overlap duration applied only when forcibly splitting continuous speech exceeding `max_segment_sec`.
+    pub overlap_sec: f64,
 }
 
 impl Default for VadConfig {
@@ -64,6 +66,7 @@ impl Default for VadConfig {
             min_silence_ms: 420,
             speech_pad_ms: 180,
             max_segment_sec: 22.0,
+            overlap_sec: 0.75,
         }
     }
 }
@@ -103,7 +106,11 @@ pub fn detect_speech_segments(
 
     let segments = probs_to_segments(&raw_probs, samples_16k, config);
     if segments.is_empty() {
-        return Ok(split_fixed_chunks(samples_16k.len(), config.max_segment_sec));
+        return Ok(split_fixed_chunks(
+            samples_16k.len(),
+            config.max_segment_sec,
+            config.overlap_sec,
+        ));
     }
 
     Ok(segments)
@@ -446,7 +453,11 @@ impl StreamingVad {
 
         let segments = probs_to_segments(&raw_probs, samples_16k, config);
         if segments.is_empty() {
-            return Ok(split_fixed_chunks(samples_16k.len(), config.max_segment_sec));
+            return Ok(split_fixed_chunks(
+                samples_16k.len(),
+                config.max_segment_sec,
+                config.overlap_sec,
+            ));
         }
         Ok(segments)
     }
@@ -766,9 +777,16 @@ pub fn probs_to_segments(
     }
 
     let max_samples = (config.max_segment_sec * SAMPLE_RATE as f64) as usize;
+    let overlap_samples = (config.overlap_sec.max(0.0) * SAMPLE_RATE as f64) as usize;
     let mut final_segments = Vec::with_capacity(padded.len());
     for seg in padded {
-        split_long_segment(seg, samples_16k, max_samples, &mut final_segments);
+        split_long_segment(
+            seg,
+            samples_16k,
+            max_samples,
+            overlap_samples,
+            &mut final_segments,
+        );
     }
 
     final_segments
@@ -778,6 +796,7 @@ fn split_long_segment(
     seg: SpeechSegment,
     samples_16k: &[f32],
     max_samples: usize,
+    overlap_samples: usize,
     out: &mut Vec<SpeechSegment>,
 ) {
     let mut cur_start = seg.start_sample;
@@ -812,7 +831,10 @@ fn split_long_segment(
             start_sample: cur_start,
             end_sample: best_pos,
         });
-        cur_start = best_pos;
+        // Step back by `overlap_samples` so words straddling a forced split are preserved,
+        // while guaranteeing at least 1s forward progress.
+        let overlapped_start = best_pos.saturating_sub(overlap_samples);
+        cur_start = overlapped_start.max(cur_start + SAMPLE_RATE).min(best_pos);
     }
 
     if end > cur_start {
@@ -823,8 +845,13 @@ fn split_long_segment(
     }
 }
 
-fn split_fixed_chunks(total_samples: usize, max_segment_sec: f64) -> Vec<SpeechSegment> {
+fn split_fixed_chunks(
+    total_samples: usize,
+    max_segment_sec: f64,
+    overlap_sec: f64,
+) -> Vec<SpeechSegment> {
     let chunk_samples = (max_segment_sec * SAMPLE_RATE as f64) as usize;
+    let overlap_samples = (overlap_sec.max(0.0) * SAMPLE_RATE as f64) as usize;
     let mut out = Vec::new();
     let mut start = 0;
     while start < total_samples {
@@ -833,7 +860,11 @@ fn split_fixed_chunks(total_samples: usize, max_segment_sec: f64) -> Vec<SpeechS
             start_sample: start,
             end_sample: end,
         });
-        start = end;
+        if end >= total_samples {
+            break;
+        }
+        let next_start = end.saturating_sub(overlap_samples);
+        start = next_start.max(start + SAMPLE_RATE).min(end);
     }
     out
 }
@@ -874,9 +905,14 @@ mod tests {
             end_sample: total,
         };
         let mut out = Vec::new();
-        split_long_segment(seg, &samples, 16_000 * 22, &mut out);
+        split_long_segment(seg, &samples, 16_000 * 22, 16_000 * 3 / 4, &mut out);
         assert!(out.len() >= 3);
         assert!((out[0].end_sec() - 18.0).abs() < 0.2);
+        assert!(
+            out[1].start_sample < out[0].end_sample,
+            "expected overlap between forced split chunks"
+        );
+        assert!((out[0].end_sec() - out[1].start_sec() - 0.75).abs() < 0.05);
     }
 
     #[test]

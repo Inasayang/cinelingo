@@ -1,4 +1,5 @@
 pub mod hallucination;
+pub mod overlap;
 pub mod parakeet_engine;
 pub mod qwen3_engine;
 pub mod sensevoice;
@@ -1015,6 +1016,8 @@ fn run_pipeline(
     let mut stored_segments: Vec<StoredSegment> = Vec::new();
     let mut next_index = 0usize;
     let mut hallucination_filter = hallucination::HallucinationFilter::new();
+    let mut prev_chunk_end_sample: Option<usize> = None;
+    let mut prev_emitted_seg: Option<TranscribeSegmentResult> = None;
 
     for (chunk_idx, chunk) in speech_chunks.iter().enumerate() {
         let device_label = engine.device_label().to_string();
@@ -1079,10 +1082,25 @@ fn run_pipeline(
         )?;
         let infer_elapsed = chunk_start.elapsed();
 
+        let is_overlapping_chunk = prev_chunk_end_sample
+            .is_some_and(|prev_end| chunk.start_sample < prev_end);
         for seg in segs {
             let Some(seg) = hallucination_filter.filter_segment(seg, chunk_rms) else {
                 continue;
             };
+            let seg = if is_overlapping_chunk {
+                if let Some(ref prev_seg) = prev_emitted_seg {
+                    let Some(trimmed) = overlap::trim_overlap_against_prev(prev_seg, seg) else {
+                        continue;
+                    };
+                    trimmed
+                } else {
+                    seg
+                }
+            } else {
+                seg
+            };
+            prev_emitted_seg = Some(seg.clone());
             let segment_index = next_index;
             next_index += 1;
 
@@ -1118,6 +1136,7 @@ fn run_pipeline(
                 },
             );
         }
+        prev_chunk_end_sample = Some(chunk.end_sample);
 
         let progress = 0.30 + ((chunk_idx + 1) as f64 / total_chunks as f64) * 0.68;
         let limit = gpu_load_limit.load(Ordering::Relaxed).clamp(10, 100);
