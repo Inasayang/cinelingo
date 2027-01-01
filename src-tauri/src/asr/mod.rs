@@ -51,6 +51,7 @@ pub enum AsrEngineKind {
     SensevoiceSmall,
     ParakeetTdt,
     Qwen3Asr,
+    CohereTranscribe,
     TinyAsr,
 }
 
@@ -347,6 +348,7 @@ struct CachedEngine {
     model_path: PathBuf,
     use_gpu: bool,
     qwen3_hotwords: Option<String>,
+    cohere_language: Option<String>,
     engine: Box<dyn AsrEngine>,
 }
 
@@ -968,6 +970,12 @@ fn run_pipeline(
         None
     };
 
+    let desired_cohere_language = if model_info.engine == AsrEngineKind::CohereTranscribe {
+        Some(qwen3_engine::normalize_cohere_language(&req.language).to_string())
+    } else {
+        None
+    };
+
     let mut engine_guard = cached_engine.lock().unwrap();
     let needs_reload = match engine_guard.as_ref() {
         Some(cached) => {
@@ -975,6 +983,7 @@ fn run_pipeline(
                 || cached.model_path != model_path
                 || cached.use_gpu != req.use_gpu
                 || cached.qwen3_hotwords != desired_qwen3_hotwords
+                || cached.cohere_language != desired_cohere_language
         }
         None => true,
     };
@@ -994,6 +1003,11 @@ fn run_pipeline(
                 registry.sherpa_runtime_dir(),
                 desired_qwen3_hotwords.as_deref(),
             )?),
+            AsrEngineKind::CohereTranscribe => Box::new(qwen3_engine::CohereTranscribeEngine::load(
+                &model_path,
+                registry.sherpa_runtime_dir(),
+                desired_cohere_language.as_deref().unwrap_or("en"),
+            )?),
             AsrEngineKind::TinyAsr => Box::new(tinyasr_engine::TinyAsrEngine::load(
                 &model_path,
                 silero_path.as_deref(),
@@ -1007,6 +1021,7 @@ fn run_pipeline(
             model_path: model_path.clone(),
             use_gpu: req.use_gpu,
             qwen3_hotwords: desired_qwen3_hotwords,
+            cohere_language: desired_cohere_language,
             engine: loaded,
         });
     }

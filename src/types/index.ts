@@ -3,6 +3,7 @@ export type AsrEngineKind =
   | "sensevoice-small"
   | "parakeet-tdt"
   | "qwen3-asr"
+  | "cohere-transcribe"
   | "tiny-asr";
 export type ModelCategory = "small" | "medium" | "large" | "vad";
 

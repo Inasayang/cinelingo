@@ -130,6 +130,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
         "High-precision 8-bit quantized large-v3-turbo build preserving near-lossless accuracy, connected speech nuance, and word-level timing.",
       recommended_for: "Complex sentences & flagship all-around listening",
     },
+    "cohere-transcribe-2.0-nano-int8": {
+      supported_languages: "14 languages (ZH/EN/JA/KO/FR/DE/ES/IT/PT/NL/PL/AR/EL/VI)",
+      short_lang_hint: "14 langs · High accuracy",
+      description:
+        "Cohere Labs Transcribe 2.0 Nano INT8 exported for sherpa-onnx (~911 MB), with built-in punctuation and ITN via the isolated sherpa-onnx runtime.",
+      recommended_for: "High-accuracy multilingual listening with built-in punct & ITN",
+    },
     "qwen3-asr-0.6b-int8": {
       supported_languages:
         "Chinese (incl. dialects) / ZH-EN mixed / EN / JA / KO & 30+ languages",
@@ -252,6 +259,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
       description:
         "large-v3-turbo の 8-bit 高精度量子化版。ほぼ無劣化の認識品質でリンキングや弱形、単語タイムスタンプを忠実に再現。",
       recommended_for: "長文・難文の精聴 · 総合主力フラッグシップ",
+    },
+    "cohere-transcribe-2.0-nano-int8": {
+      supported_languages: "14 言語（中/英/日/韓/仏/独/西/伊/葡/蘭/波/亜/希/越）",
+      short_lang_hint: "14言語 · 高精度",
+      description:
+        "Cohere Labs Transcribe 2.0 Nano INT8（sherpa-onnx 公式量子化エクスポート、約 911 MB）。句読点・ITN を内蔵し、分離 sherpa-onnx ランタイムで動作します。",
+      recommended_for: "多言語高精度精聴 · 句読点・ITN 内蔵",
     },
     "qwen3-asr-0.6b-int8": {
       supported_languages:

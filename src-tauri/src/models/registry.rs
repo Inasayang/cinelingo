@@ -504,6 +504,43 @@ impl ModelRegistry {
                 hf_repo: None,
                 hf_revision: "main".into(),
             },
+            ModelInfo {
+                id: "cohere-transcribe-2.0-nano-int8".into(),
+                name: "Cohere Transcribe 2.0 Nano (INT8)".into(),
+                engine: AsrEngineKind::CohereTranscribe,
+                category: ModelCategory::Large,
+                precision: "INT8".into(),
+                is_vad: false,
+                gpu_support: "CPU (sherpa-onnx)".into(),
+                supported_languages: "14 语种（中/英/日/韩/法/德/西/意/葡/荷/波/阿/希/越）".into(),
+                short_lang_hint: "14语种 · 高精度".into(),
+                default_language_hint: None,
+                description: "Cohere Labs 推出的多语种 Transcribe 2.0 Nano INT8 模型（sherpa-onnx 官方量化导出，~911 MB），内置标点恢复与 ITN，共用隔离 sherpa-onnx 运行库。".into(),
+                size_label: "~911 MB".into(),
+                ram_hint: "~1.4 GB".into(),
+                recommended_for: "多语种高精度精听 · 自带标点与 ITN".into(),
+                files: vec![
+                    ModelFileSpec {
+                        filename: "cohere-encoder.int8.onnx".into(),
+                        hf_repo: "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8".into(),
+                        hf_path: "cohere-encoder.int8.onnx".into(),
+                    },
+                    ModelFileSpec {
+                        filename: "cohere-decoder.int8.onnx".into(),
+                        hf_repo: "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8".into(),
+                        hf_path: "cohere-decoder.int8.onnx".into(),
+                    },
+                    ModelFileSpec {
+                        filename: "tokens.txt".into(),
+                        hf_repo: "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8".into(),
+                        hf_path: "tokens.txt".into(),
+                    },
+                ],
+                entry_file: "".into(),
+                is_custom_model: false,
+                hf_repo: Some("csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8".into()),
+                hf_revision: "main".into(),
+            },
             // --- VAD 与词典组件 (VAD & Dictionaries) ---
             ModelInfo {
                 id: "silero-vad".into(),
@@ -948,6 +985,16 @@ impl ModelRegistry {
                         "Parakeet TDT 模型目录中缺少 vocab.txt ({})",
                         dir.display()
                     ));
+                }
+                let key = format!("custom_model_path:{model_id}");
+                return self.db.set_setting(&key, &dir.to_string_lossy());
+            }
+            AsrEngineKind::CohereTranscribe => {
+                let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+                let has_enc = dir.join("cohere-encoder.int8.onnx").exists() || dir.join("encoder.int8.onnx").exists() || dir.join("encoder.onnx").exists();
+                let has_dec = dir.join("cohere-decoder.int8.onnx").exists() || dir.join("decoder.int8.onnx").exists() || dir.join("decoder.onnx").exists();
+                if !has_enc || !has_dec || !dir.join("tokens.txt").exists() {
+                    return Err(anyhow!("CohereTranscribe 模型目录中缺少 encoder/decoder ONNX 或 tokens.txt ({})", dir.display()));
                 }
                 let key = format!("custom_model_path:{model_id}");
                 return self.db.set_setting(&key, &dir.to_string_lossy());
@@ -1430,7 +1477,7 @@ fn custom_record_to_model_info(rec: &CustomModelRecord) -> Result<ModelInfo> {
             }
         }
         AsrEngineKind::SensevoiceSmall | AsrEngineKind::ParakeetTdt => "DirectML GPU",
-        AsrEngineKind::Qwen3Asr => "CPU (sherpa-onnx)",
+        AsrEngineKind::Qwen3Asr | AsrEngineKind::CohereTranscribe => "CPU (sherpa-onnx)",
         AsrEngineKind::TinyAsr => "CPU (SIMD 极速)",
     }
     .to_string();

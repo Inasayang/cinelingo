@@ -545,6 +545,18 @@ impl AsrEngine for Qwen3AsrEngine {
         language: &str,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<TranscribeSegmentResult>> {
+        run_sherpa_chunk(&self.api, self.recognizer, samples_16k, offset_sec, language, cancel)
+    }
+}
+
+fn run_sherpa_chunk(
+    api: &SherpaApi,
+    recognizer: *const OfflineRecognizer,
+    samples_16k: &[f32],
+    offset_sec: f64,
+    language: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<TranscribeSegmentResult>> {
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("识别已取消"));
         }
@@ -575,18 +587,18 @@ impl AsrEngine for Qwen3AsrEngine {
             }
         }
 
-        let stream = unsafe { (self.api.create_stream)(self.recognizer) };
+        let stream = unsafe { (api.create_stream)(recognizer) };
         if stream.is_null() {
             return Err(anyhow!("创建 Qwen3-ASR 音频流失败"));
         }
         let stream_guard = StreamGuard {
-            api: &self.api,
+            api,
             stream,
         };
 
         if let Some(lang_cstr) = map_qwen3_language_cstr(language) {
             unsafe {
-                (self.api.set_option)(
+                (api.set_option)(
                     stream_guard.stream,
                     c"language".as_ptr(),
                     lang_cstr.as_ptr(),
@@ -607,13 +619,13 @@ impl AsrEngine for Qwen3AsrEngine {
             };
 
         unsafe {
-            (self.api.accept_waveform)(
+            (api.accept_waveform)(
                 stream_guard.stream,
                 16_000,
                 input_samples.as_ptr(),
                 num_samples,
             );
-            (self.api.decode_stream)(self.recognizer, stream_guard.stream);
+            (api.decode_stream)(recognizer, stream_guard.stream);
         }
 
         struct JsonResultGuard<'a> {
@@ -633,8 +645,8 @@ impl AsrEngine for Qwen3AsrEngine {
         }
 
         let json_guard = JsonResultGuard {
-            api: &self.api,
-            ptr: unsafe { (self.api.get_result_json)(stream_guard.stream) },
+            api,
+            ptr: unsafe { (api.get_result_json)(stream_guard.stream) },
         };
 
         let parsed = if !json_guard.ptr.is_null() {
@@ -669,6 +681,119 @@ impl AsrEngine for Qwen3AsrEngine {
             event: None,
             words: Vec::new(),
         }])
+}
+
+pub fn normalize_cohere_language(language: &str) -> &'static str {
+    match language.trim().to_ascii_lowercase().as_str() {
+        "ar" => "ar",
+        "de" => "de",
+        "el" => "el",
+        "en" => "en",
+        "es" => "es",
+        "fr" => "fr",
+        "it" => "it",
+        "ja" => "ja",
+        "ko" => "ko",
+        "nl" => "nl",
+        "pl" => "pl",
+        "pt" => "pt",
+        "vi" => "vi",
+        "zh" | "yue" => "zh",
+        _ => "en",
+    }
+}
+
+pub struct CohereTranscribeEngine {
+    api: SherpaApi,
+    recognizer: *const OfflineRecognizer,
+}
+
+// SAFETY: Access is serialized behind Mutex<Option<CachedEngine>> in AsrManager.
+unsafe impl Send for CohereTranscribeEngine {}
+
+impl Drop for CohereTranscribeEngine {
+    fn drop(&mut self) {
+        if !self.recognizer.is_null() {
+            unsafe { (self.api.destroy_recognizer)(self.recognizer); }
+            self.recognizer = ptr::null();
+        }
+    }
+}
+
+impl CohereTranscribeEngine {
+    pub fn load(model_dir: &Path, runtime_dir: &Path, language: &str) -> Result<Self> {
+        let encoder_path = if model_dir.join("cohere-encoder.int8.onnx").exists() {
+            model_dir.join("cohere-encoder.int8.onnx")
+        } else if model_dir.join("encoder.int8.onnx").exists() {
+            model_dir.join("encoder.int8.onnx")
+        } else {
+            model_dir.join("encoder.onnx")
+        };
+        let decoder_path = if model_dir.join("cohere-decoder.int8.onnx").exists() {
+            model_dir.join("cohere-decoder.int8.onnx")
+        } else if model_dir.join("decoder.int8.onnx").exists() {
+            model_dir.join("decoder.int8.onnx")
+        } else {
+            model_dir.join("decoder.onnx")
+        };
+        let tokens_path = model_dir.join("tokens.txt");
+
+        for (label, p) in [("encoder", &encoder_path), ("decoder", &decoder_path), ("tokens", &tokens_path)] {
+            if !p.exists() {
+                return Err(anyhow!("CohereTranscribe 模型目录缺少 {label} 文件: {}", p.display()));
+            }
+        }
+
+        let api = load_sherpa_api(runtime_dir)?;
+        let c_enc = CString::new(encoder_path.to_string_lossy().as_ref())?;
+        let c_dec = CString::new(decoder_path.to_string_lossy().as_ref())?;
+        let c_tokens = CString::new(tokens_path.to_string_lossy().as_ref())?;
+        let c_provider = CString::new("cpu")?;
+        let c_decoding = CString::new("greedy_search")?;
+        let lang_code = normalize_cohere_language(language);
+        let c_lang = CString::new(lang_code)?;
+
+        let threads = std::thread::available_parallelism()
+            .map(|n| (n.get() * 3 / 4).clamp(2, 8) as i32)
+            .unwrap_or(4);
+
+        let mut cfg: OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+        cfg.feat_config = FeatureConfig { sample_rate: 16_000, feature_dim: 128 };
+        cfg.model_config.tokens = c_tokens.as_ptr();
+        cfg.model_config.num_threads = threads;
+        cfg.model_config.provider = c_provider.as_ptr();
+        cfg.model_config.cohere_transcribe = OfflineCohereTranscribeModelConfig {
+            encoder: c_enc.as_ptr(),
+            decoder: c_dec.as_ptr(),
+            language: c_lang.as_ptr(),
+            use_punct: 1,
+            use_itn: 1,
+        };
+        cfg.decoding_method = c_decoding.as_ptr();
+        cfg.max_active_paths = 4;
+
+        let recognizer = unsafe { (api.create_recognizer)(&cfg) };
+        if recognizer.is_null() {
+            return Err(anyhow!("初始化 CohereTranscribe 识别器失败，请检查模型文件是否完整 ({})", model_dir.display()));
+        }
+
+        tracing::info!("Loaded CohereTranscribe (lang={lang_code}) via sherpa-onnx C API from {}", model_dir.display());
+        Ok(Self { api, recognizer })
+    }
+}
+
+impl AsrEngine for CohereTranscribeEngine {
+    fn device_label(&self) -> &str {
+        "CPU · sherpa-onnx"
+    }
+    fn transcribe_chunk(
+        &mut self,
+        samples_16k: &[f32],
+        offset_sec: f64,
+        language: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<TranscribeSegmentResult>> {
+        run_sherpa_chunk(&self.api, self.recognizer, samples_16k, offset_sec, language, cancel)
     }
 }
 

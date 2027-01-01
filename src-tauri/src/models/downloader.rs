@@ -511,7 +511,7 @@ async fn download_model_files(
     .await?;
 
     // For Qwen3-ASR, also ensure sherpa-onnx Windows runtime DLLs are installed in isolated folder
-    if info.engine == AsrEngineKind::Qwen3Asr {
+    if info.engine == AsrEngineKind::Qwen3Asr || info.engine == AsrEngineKind::CohereTranscribe {
         ensure_sherpa_runtime(app, &client, registry, model_id, cancel).await?;
     }
 
@@ -630,7 +630,7 @@ async fn upgrade_model_staged(
     )
     .await?;
 
-    if info.engine == AsrEngineKind::Qwen3Asr {
+    if info.engine == AsrEngineKind::Qwen3Asr || info.engine == AsrEngineKind::CohereTranscribe {
         ensure_sherpa_runtime(app, &dl_client, registry, model_id, cancel).await?;
     }
 

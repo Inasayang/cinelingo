@@ -633,6 +633,7 @@ fn engine_slug(engine: &AsrEngineKind) -> &'static str {
         AsrEngineKind::SensevoiceSmall => "sensevoice-small",
         AsrEngineKind::ParakeetTdt => "parakeet-tdt",
         AsrEngineKind::Qwen3Asr => "qwen3-asr",
+        AsrEngineKind::CohereTranscribe => "cohere-transcribe",
         AsrEngineKind::TinyAsr => "tiny-asr",
     }
 }
