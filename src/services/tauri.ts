@@ -24,6 +24,8 @@ import type {
   ModelsDirApplyResult,
   ModelsOverview,
   OpenedMedia,
+  ProofreadPatch,
+  ProofreadRequest,
   RecentVideo,
   RubyToken,
   TranscribeRequest,
@@ -290,6 +292,9 @@ export const api = {
   checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
 
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+
+  proofreadTranscriptLlm: (request: ProofreadRequest) =>
+    invoke<ProofreadPatch[]>("proofread_transcript_llm", { request }),
 };
 
 export const events = {

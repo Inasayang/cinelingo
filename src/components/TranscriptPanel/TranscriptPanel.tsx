@@ -25,6 +25,7 @@ import {
   Tag,
   Trash2,
   Users,
+  Wand2,
   X,
   Zap,
 } from "lucide-react";
@@ -90,6 +91,9 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const vocalSepModelId = useAppStore((s) => s.vocalSepModelId);
   const diarizationEnabled = useAppStore((s) => s.diarizationEnabled);
   const diarizationModelId = useAppStore((s) => s.diarizationModelId);
+  const llmBaseUrl = useAppStore((s) => s.llmBaseUrl);
+  const llmModel = useAppStore((s) => s.llmModel);
+  const llmApiKey = useAppStore((s) => s.llmApiKey);
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const activeTaskId = useAppStore((s) => s.activeTaskId);
   const asrStage = useAppStore((s) => s.asrStage);
@@ -128,6 +132,9 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const setVocalSepModelId = useAppStore((s) => s.setVocalSepModelId);
   const setDiarizationEnabled = useAppStore((s) => s.setDiarizationEnabled);
   const setDiarizationModelId = useAppStore((s) => s.setDiarizationModelId);
+  const setLlmBaseUrl = useAppStore((s) => s.setLlmBaseUrl);
+  const setLlmModel = useAppStore((s) => s.setLlmModel);
+  const setLlmApiKey = useAppStore((s) => s.setLlmApiKey);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
   const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
@@ -159,6 +166,10 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const [denoiseOpen, setDenoiseOpen] = useState(false);
   const [vocalSepOpen, setVocalSepOpen] = useState(false);
   const [diarizationOpen, setDiarizationOpen] = useState(false);
+  const [proofreadOpen, setProofreadOpen] = useState(false);
+  const [isProofreading, setIsProofreading] = useState(false);
+  const [proofreadStatus, setProofreadStatus] = useState<string | null>(null);
+  const [proofreadError, setProofreadError] = useState<string | null>(null);
   const [selectedEmbeddedPrimary, setSelectedEmbeddedPrimary] = useState<number>(0);
   const [selectedEmbeddedSecondary, setSelectedEmbeddedSecondary] = useState<number>(-1);
   const [extractingEmbedded, setExtractingEmbedded] = useState(false);
@@ -747,6 +758,54 @@ export const TranscriptPanel: React.FC = React.memo(() => {
       await api.pauseTranscription();
     } catch (err) {
       console.error("Failed to pause transcription:", err);
+    }
+  };
+
+  const handleRunProofread = async () => {
+    if (!media || segments.length === 0 || isProofreading) return;
+    setIsProofreading(true);
+    setProofreadStatus(null);
+    setProofreadError(null);
+    try {
+      const patches = await api.proofreadTranscriptLlm({
+        segments: segments.map((s) => ({
+          segment_index: s.segment_index,
+          text: s.text,
+        })),
+        language: selectedLanguage,
+        hotwords,
+        base_url: llmBaseUrl,
+        api_key: llmApiKey,
+        model: llmModel,
+      });
+
+      if (patches.length === 0) {
+        setProofreadStatus(t("transcript.proofreadNoChanges"));
+      } else {
+        for (const p of patches) {
+          const orig = segments.find((s) => s.segment_index === p.segment_index);
+          if (!orig) continue;
+          patchSegment(p.segment_index, { text: p.corrected_text });
+          if (orig.id > 0) {
+            await api
+              .updateSegment({
+                fileHash: media.file_hash,
+                modelId: selectedModelId,
+                language: selectedLanguage,
+                segmentIndex: p.segment_index,
+                text: p.corrected_text,
+                bookmarked: orig.bookmarked,
+                note: orig.note,
+              })
+              .catch(() => {});
+          }
+        }
+        setProofreadStatus(t("transcript.proofreadDone", { count: patches.length }));
+      }
+    } catch (err) {
+      setProofreadError(String(err));
+    } finally {
+      setIsProofreading(false);
     }
   };
 
@@ -1566,6 +1625,103 @@ export const TranscriptPanel: React.FC = React.memo(() => {
               </div>
             );
           })()}
+
+          {/* Optional LLM Context Proofreading (OpenAI-compatible / Ollama) */}
+          <div className="relative">
+            <button
+              type="button"
+              disabled={isRunning || segments.length === 0}
+              onClick={() => setProofreadOpen((v) => !v)}
+              title={t("transcript.proofreadTitle")}
+              aria-expanded={proofreadOpen}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 disabled:opacity-50 ${
+                proofreadOpen
+                  ? "border-mint/70 bg-mint/15 text-charcoal dark:border-mint/45 dark:bg-mint/15 dark:text-mint"
+                  : "border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/65 dark:hover:text-white"
+              }`}
+            >
+              {isProofreading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="h-3.5 w-3.5" />
+              )}
+              <span>{t("transcript.proofreadLabel")}</span>
+            </button>
+            <AnimatedDropdown
+              open={proofreadOpen}
+              onClose={() => setProofreadOpen(false)}
+              className="w-80 p-3"
+            >
+              <div className="space-y-2">
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-medium text-muted dark:text-white/60">
+                    {t("transcript.proofreadBaseUrl")}
+                  </label>
+                  <input
+                    type="text"
+                    value={llmBaseUrl}
+                    onChange={(e) => setLlmBaseUrl(e.target.value)}
+                    placeholder="http://localhost:11434/v1"
+                    className="w-full rounded-lg border border-charcoal/15 bg-white px-2 py-1 text-xs text-charcoal outline-none focus:border-mint dark:border-muted/35 dark:bg-black/50 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-medium text-muted dark:text-white/60">
+                    {t("transcript.proofreadModel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={llmModel}
+                    onChange={(e) => setLlmModel(e.target.value)}
+                    placeholder="qwen2.5:7b"
+                    className="w-full rounded-lg border border-charcoal/15 bg-white px-2 py-1 text-xs text-charcoal outline-none focus:border-mint dark:border-muted/35 dark:bg-black/50 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-medium text-muted dark:text-white/60">
+                    {t("transcript.proofreadApiKey")}
+                  </label>
+                  <input
+                    type="password"
+                    value={llmApiKey}
+                    onChange={(e) => setLlmApiKey(e.target.value)}
+                    placeholder="sk-..."
+                    className="w-full rounded-lg border border-charcoal/15 bg-white px-2 py-1 text-xs text-charcoal outline-none focus:border-mint dark:border-muted/35 dark:bg-black/50 dark:text-white"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isProofreading || segments.length === 0}
+                  onClick={() => void handleRunProofread()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-mint px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-mint/85 disabled:opacity-50"
+                >
+                  {isProofreading ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>{t("transcript.proofreadRunning")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 className="h-3.5 w-3.5" />
+                      <span>{t("transcript.proofreadRun")}</span>
+                    </>
+                  )}
+                </button>
+
+                {proofreadStatus && (
+                  <p className="text-[11px] font-medium text-charcoal dark:text-mint">
+                    {proofreadStatus}
+                  </p>
+                )}
+                {proofreadError && (
+                  <p className="break-words text-[10px] leading-relaxed text-crimson dark:text-softred">
+                    {proofreadError}
+                  </p>
+                )}
+              </div>
+            </AnimatedDropdown>
+          </div>
 
           {/* Dynamic GPU Load Limit selector (adjustable live mid-transcription) */}
           {useGpu && (

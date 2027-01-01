@@ -260,6 +260,25 @@ export interface TranscribeRequest {
   diarization_model_id?: string;
 }
 
+export interface ProofreadSegmentInput {
+  segment_index: number;
+  text: string;
+}
+
+export interface ProofreadRequest {
+  segments: ProofreadSegmentInput[];
+  language: string;
+  hotwords: string;
+  base_url: string;
+  api_key: string;
+  model: string;
+}
+
+export interface ProofreadPatch {
+  segment_index: number;
+  corrected_text: string;
+}
+
 export interface AsrStatusEvent {
   task_id: string;
   stage:

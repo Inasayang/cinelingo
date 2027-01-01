@@ -4,6 +4,7 @@ pub mod diarization;
 pub mod hallucination;
 pub mod overlap;
 pub mod parakeet_engine;
+pub mod post_correct;
 pub mod postprocess;
 pub mod qwen3_engine;
 pub mod sensevoice;

@@ -29,6 +29,9 @@ const VOCAL_SEP_ENABLED_STORAGE_KEY = "cinelingo_vocal_sep_enabled";
 const VOCAL_SEP_MODEL_STORAGE_KEY = "cinelingo_vocal_sep_model_id";
 const DIARIZATION_ENABLED_STORAGE_KEY = "cinelingo_diarization_enabled";
 const DIARIZATION_MODEL_STORAGE_KEY = "cinelingo_diarization_model_id";
+const LLM_BASE_URL_STORAGE_KEY = "cinelingo_llm_base_url";
+const LLM_MODEL_STORAGE_KEY = "cinelingo_llm_model";
+const LLM_API_KEY_STORAGE_KEY = "cinelingo_llm_api_key";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -176,6 +179,17 @@ export function readInitialDiarizationModelId(): string {
   return "campplus-zh-en";
 }
 
+function readStorageString(key: string, fallback: string): string {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const saved = window.localStorage.getItem(key);
+    if (saved !== null) return saved;
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return fallback;
+}
+
 export function applyThemeToDom(theme: ThemeMode): void {
   if (typeof document !== "undefined") {
     const isDark = theme === "dark";
@@ -293,6 +307,9 @@ interface AppStoreState {
   vocalSepModelId: string;
   diarizationEnabled: boolean;
   diarizationModelId: string;
+  llmBaseUrl: string;
+  llmModel: string;
+  llmApiKey: string;
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -359,6 +376,9 @@ interface AppStoreState {
   setVocalSepModelId: (modelId: string) => void;
   setDiarizationEnabled: (enabled: boolean) => void;
   setDiarizationModelId: (modelId: string) => void;
+  setLlmBaseUrl: (url: string) => void;
+  setLlmModel: (model: string) => void;
+  setLlmApiKey: (key: string) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -450,6 +470,9 @@ export const useAppStore = create<AppStoreState>((set) => ({
   vocalSepModelId: readInitialVocalSepModelId(),
   diarizationEnabled: readInitialDiarizationEnabled(),
   diarizationModelId: readInitialDiarizationModelId(),
+  llmBaseUrl: readStorageString(LLM_BASE_URL_STORAGE_KEY, "http://localhost:11434/v1"),
+  llmModel: readStorageString(LLM_MODEL_STORAGE_KEY, "qwen2.5:7b"),
+  llmApiKey: readStorageString(LLM_API_KEY_STORAGE_KEY, ""),
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -684,6 +707,36 @@ export const useAppStore = create<AppStoreState>((set) => ({
       }
     }
     set({ diarizationModelId });
+  },
+  setLlmBaseUrl: (llmBaseUrl) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(LLM_BASE_URL_STORAGE_KEY, llmBaseUrl);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ llmBaseUrl });
+  },
+  setLlmModel: (llmModel) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(LLM_MODEL_STORAGE_KEY, llmModel);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ llmModel });
+  },
+  setLlmApiKey: (llmApiKey) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(LLM_API_KEY_STORAGE_KEY, llmApiKey);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ llmApiKey });
   },
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>

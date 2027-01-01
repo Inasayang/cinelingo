@@ -115,6 +115,7 @@ pub fn run() {
             commands::extract_mp4_subtitle_track,
             commands::check_app_update,
             commands::open_external_url,
+            commands::proofread_transcript_llm,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CineLingo");

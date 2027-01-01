@@ -1358,6 +1358,15 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub async fn proofread_transcript_llm(
+    request: crate::asr::post_correct::ProofreadRequest,
+) -> Result<Vec<crate::asr::post_correct::ProofreadPatch>, String> {
+    crate::asr::post_correct::proofread_segments_llm(request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
