@@ -1,3 +1,4 @@
+pub mod alignment;
 pub mod denoise;
 pub mod diarization;
 pub mod hallucination;
@@ -1214,7 +1215,8 @@ fn run_pipeline(
             } else {
                 seg
             };
-            let mut seg = postprocess::postprocess_segment(seg);
+            let seg = postprocess::postprocess_segment(seg);
+            let mut seg = alignment::refine_segment_alignment(seg, audio_slice, chunk.start_sec());
             if let Some(ref spk) = chunk_speaker_label {
                 seg.text = format!("[{spk}] {}", seg.text);
             }
