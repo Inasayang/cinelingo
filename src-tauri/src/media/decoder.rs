@@ -1,3 +1,4 @@
+use crate::media::preprocess::AudioPreprocessor;
 use anyhow::{anyhow, Context, Result};
 use rubato::{FftFixedInOut, Resampler};
 use std::{
@@ -138,6 +139,7 @@ impl SymphoniaAudioDecoder {
         let mut total_src_mono_samples: usize = 0;
         let mut last_reported_sec: f64 = -1.0;
         let mut streamed_cursor: usize = 0;
+        let mut preprocessor = AudioPreprocessor::new_16k_default();
         const STREAM_BATCH_SAMPLES: usize = 32_768; // ~2.05s at 16kHz
 
         loop {
@@ -222,7 +224,9 @@ impl SymphoniaAudioDecoder {
 
             decoded_frames += frames as u64;
             if samples_16k.len() - streamed_cursor >= STREAM_BATCH_SAMPLES {
-                on_16k_chunk(&samples_16k[streamed_cursor..])?;
+                let chunk = &mut samples_16k[streamed_cursor..];
+                preprocessor.process_in_place(chunk);
+                on_16k_chunk(chunk)?;
                 streamed_cursor = samples_16k.len();
             }
 
@@ -260,7 +264,9 @@ impl SymphoniaAudioDecoder {
         }
 
         if streamed_cursor < samples_16k.len() {
-            on_16k_chunk(&samples_16k[streamed_cursor..])?;
+            let tail = &mut samples_16k[streamed_cursor..];
+            preprocessor.process_in_place(tail);
+            on_16k_chunk(tail)?;
         }
 
         let duration_sec = samples_16k.len() as f64 / TARGET_SAMPLE_RATE as f64;
