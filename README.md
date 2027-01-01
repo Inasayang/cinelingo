@@ -22,28 +22,6 @@ Interactive study transcripts with click-to-seek, single-sentence looping, shado
 
 ---
 
-## Key Features
-
-- **Pure-Rust Local Media & Two-Step Pipeline (Zero Python / Zero External FFmpeg)**: Local Axum HTTP `206 Partial Content` streaming for instant seeking on large videos; decouples **Step 1 (Audio Decode → 80 Hz High-Pass + Noise-Gated RMS AGC + Soft Limiter → 16 kHz WAV Cache)** from **Step 2 (Silero VAD + Offline ASR)** so switching models or retrying never re-decodes.
-- **5 Offline ASR Engines (11 Built-In ASR Models + VAD) & Accuracy Enhancements**:
-  - **TinyASR (`tinyasr`, CPU SIMD)**: Ultra-light INT4 packs for **English+ (~33 MB)**, **Chinese (~37 MB)**, and **Japanese (~39 MB)**
-  - **SenseVoice-Small (INT8, DirectML GPU)** · **Parakeet TDT 0.6B v3 (DirectML GPU)**
-  - **Whisper (`whisper-rs`, CUDA / Vulkan / CPU)** incl. Small, Large-v3-Turbo, Kotoba-Whisper v2.0 (Japanese), Large-v3 — with optional **Beam Search (`beam=5`)** and automatic temperature fallback
-  - **Qwen3-ASR-0.6B (INT8)** & **Cohere Transcribe 2.0 Nano (INT8, ~911 MB)** via isolated `sherpa-onnx` dynamic runtime
-  - **GGUF Audio Models (`llama-server`)**: incl. **Cohere Transcribe 2.0 Nano (Q4_K_M + mmproj, ~418 MB)** with auto-downloaded `llama-runtime/` and paired HuggingFace GGUF repo detection; see [ISOLATED_RUNTIMES.md](ISOLATED_RUNTIMES.md)
-  - **Hotwords / Contextual Biasing** (`initial_prompt` for Whisper, native `hotwords` for Qwen3-ASR), **Overlap Chunking** (`0.75s` seam deduplication), **Hallucination Filter + Repetition-Loop Detector**, **Punctuation / Truecasing / Simple ITN**, and **Acoustic Boundary Alignment** across all engines
-- **Optional Speech Enhancement, Separation & Post-Correction (On-Demand Downloads)**:
-  - **Vocal Separation (`UVR-MDX-NET-Voc_FT`, ~64 MB)**: DirectML GPU / CPU fallback to strip heavy BGM on movies, anime, and variety shows
-  - **Neural Speech Denoising (`GTCRN Simple`, ~0.5 MB)**: Ultra-light 16 kHz streaming denoising without re-decoding
-  - **Speaker Diarization (`CAM++`, ~27 MB)**: Online cosine clustering tagging `[S1]` / `[S2]` speakers for podcasts and interviews
-  - **LLM Context Proofreading**: OpenAI-compatible presets for local free (Ollama, LM Studio), cloud free tier (Gemini, Groq, SiliconFlow, OpenRouter), and paid providers (DeepSeek, DashScope Qwen, OpenAI)
-  - **WER / CER Evaluation CLI**: Run `bun run scripts/eval-asr.ts <ref> <hyp>` or `--manifest <cases.json>` to benchmark ASR accuracy
-- **Japanese Furigana (振り仮名)**: Powered by pure-Rust **Vibrato** with on-demand **UniDic (~24 MB)** & **IPADIC (~7.7 MB)** dictionaries in Model Manager; automatic okurigana stripping, smart Chinese exclusion, synced `<ruby>` display in both the transcript list and video subtitle overlay, while preserving word-level highlighting & click-to-seek.
-- **Interactive Intensive-Listening Workbench**: Virtualized auto-scrolling transcript list, collapsible 2-step ASR bar, chunk-level Pause/Resume & live GPU duty-cycle throttling (`100%/75%/50%/25%`), per-`(model, language)` cached transcript switching & deletion, inline editing/notes, bookmarks, and `.srt` / `.vtt` / `.txt` / `.md` export.
-- **Unified Settings & Compact Custom UI**: Frameless `36px` custom Liquid Glass titlebar (replacing the native Windows titlebar), **Minimize to System Tray**, **pill Toast notifications** for completed/failed tasks, **independent font size sliders** for video overlay and transcript list, Dark/Light themes, `zh` / `en` / `ja` interface languages, searchable Win32 system font picker with live preview, customizable Models & `audio-cache` paths with safe cross-drive migration, and spring animations.
-
----
-
 ## Quick Start (Build from Source)
 
 ### Prerequisites (Windows 10 / 11)
