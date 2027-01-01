@@ -30,7 +30,13 @@
   - **SenseVoice-Small（INT8，DirectML GPU）** · **Parakeet TDT 0.6B v3（DirectML GPU）**
   - **Whisper（`whisper-rs`，CUDA / Vulkan / CPU）**：涵盖 Small、Large-v3-Turbo、Kotoba-Whisper v2.0（日语专精）、Large-v3，支持可选 **Beam Search（`beam=5`）** 与自动温度回退
   - **Qwen3-ASR-0.6B（INT8）**：隔离目录动态加载 `sherpa-onnx` 运行库
-  - **热词 / 专有名词注入**（Whisper `initial_prompt` 与 Qwen3-ASR `hotwords`）以及全引擎统一的**幻觉过滤与死循环检测**
+  - **热词 / 专有名词注入**（Whisper `initial_prompt` 与 Qwen3-ASR `hotwords`）、**跨分片重叠切分与边界去重**（`0.75s`）、全引擎统一的**幻觉过滤与死循环检测**、**标点恢复 / Truecasing / 轻量 ITN** 及**声学边界对齐**
+- **可选音频增强、分离与上下文校对（模型管理器按需下载）**：
+  - **人声 / 伴奏分离（`UVR-MDX-NET-Voc_FT`，~64 MB）**：DirectML GPU 优先 / CPU 自动回退，剥离强 BGM 提升电影/动漫/综艺识别率
+  - **神经语音降噪（`GTCRN Simple`，~0.5 MB）**：超轻量 16 kHz 流式降噪，开关与切换无需重解码
+  - **说话人分离（`CAM++`，~27 MB）**：在线余弦声纹聚类并自动标注 `[S1]` / `[S2]`，适合播客与多人访谈
+  - **LLM 上下文校对**：内置本地免费（Ollama / LM Studio）、云端免费额度（Gemini / Groq / SiliconFlow / OpenRouter）及主流付费（DeepSeek / 通义千问 / OpenAI）服务商预设
+  - **WER / CER 评测脚本**：支持 `bun run scripts/eval-asr.ts <ref> <hyp>` 与 `--manifest <cases.json>` 批量量化对比识别准确率
 - **日语汉字振假名（振り仮名）**：基于纯 Rust **Vibrato** 形态素分析引擎，在「模型管理 → VAD 与词典」按需下载 **UniDic（~24 MB，推荐）** 或 **IPADIC（~7.7 MB）** 词典；自动剥离送假名、智能防误伤中文，在字幕列表与视频悬浮字幕同步显示 `<ruby>`，同时保留逐词高亮与点击跳转。
 - **交互式精听工作台**：虚拟滚动与精准自动跟随、可收缩两步 ASR 控制栏、分片级暂停/继续与 GPU 负载动态限流（`100%/75%/50%/25%`）、按「模型 + 语言」独立缓存与快捷切换/删除、行内编辑/笔记/书签，支持导出 `.srt` / `.vtt` / `.txt` / `.md`。
 - **统一设置中心与紧凑无边框 UI**：内置 `36px` 紧凑型自定义 Liquid Glass 标题栏（替代 Windows 原生标题栏），支持深浅双主题、中/英/日三语界面、搜索与实时预览的系统字体选择器（虚拟滚动）、模型与 `audio-cache` 自定义路径及安全跨盘迁移。

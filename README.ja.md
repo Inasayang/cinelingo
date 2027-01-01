@@ -30,7 +30,13 @@
   - **SenseVoice-Small（INT8、DirectML GPU）** · **Parakeet TDT 0.6B v3（DirectML GPU）**
   - **Whisper（`whisper-rs`、CUDA / Vulkan / CPU）**：Small、Large-v3-Turbo、Kotoba-Whisper v2.0（日本語特化）、Large-v3（オプションで **Beam Search（`beam=5`）**＋温度フォールバック対応）
   - **Qwen3-ASR-0.6B（INT8）**：分離ディレクトリから `sherpa-onnx` を動的ロード
-  - **ホットワード / 固有名詞バイアシング**（Whisper `initial_prompt` / Qwen3-ASR `hotwords`）および全エンジン共通の**ハルシネーション除去＆無限ループ検出**
+  - **ホットワード / 固有名詞バイアシング**（Whisper `initial_prompt` / Qwen3-ASR `hotwords`）、**オーバーラップ分割＆境界重複除去**（`0.75s`）、全エンジン共通の**ハルシネーション除去＆無限ループ検出**、**句読点補完 / Truecasing / 軽量 ITN**、**音響境界アライメント**
+- **オプション音声強化・分離＆文脈校正（モデル管理からオンデマンド取得）**：
+  - **ボーカル / BGM 分離（`UVR-MDX-NET-Voc_FT`、約 64 MB）**：DirectML GPU 優先・CPU 自動フォールバックで強い BGM を除去
+  - **ニューラルノイズ除去（`GTCRN Simple`、約 0.5 MB）**：再デコード不要の超軽量 16 kHz ストリーミング除去
+  - **話者分離（`CAM++`、約 27 MB）**：オンライン声紋クラスタリングで `[S1]` / `[S2]` ラベルを自動付与
+  - **LLM 文脈校正**：ローカル無料（Ollama / LM Studio）、無料枠（Gemini / Groq / SiliconFlow / OpenRouter）、有料（DeepSeek / DashScope Qwen / OpenAI）のプロバイダー設定を内蔵
+  - **WER / CER 評価 CLI**：`bun run scripts/eval-asr.ts <ref> <hyp>` および `--manifest <cases.json>` で認識精度を定量比較
 - **日本語ふりがな（ルビ）表示**：純 Rust **Vibrato** 形態素解析エンジンを搭載し、「モデル管理 → VAD・辞書」から **UniDic（約24 MB・推奨）** / **IPADIC（約7.7 MB）** 辞書をオンデマンドでダウンロード可能。送り仮名の自動分離、中国語字幕の誤付与防止、字幕リスト・動画オーバーレイ両対応（単語ハイライトとクリックシークを維持）。
 - **インタラクティブ精聴ワークベンチ**：仮想スクロールと高精度オートスクロール、折りたたみ可能な 2 段階 ASR バー、一時停止/再開＆GPU 負荷制限（`100%/75%/50%/25%`）、`(モデル, 言語)` ごとの独立キャッシュ切り替え・削除、インライン編集/メモ/ブックマーク、`.srt` / `.vtt` / `.txt` / `.md` エクスポート対応。
 - **統合設定センター＆コンパクトなカスタム UI**：Windows 標準タイトルバーを廃した `36px` カスタム Liquid Glass タイトルバー、ダーク/ライトテーマ、中/英/日 UI 切替、検索・プレビュー対応システムフォント選択（仮想化済み）、モデルと `audio-cache` の保存先変更＆ドライブ間安全移行を採用。

@@ -30,7 +30,13 @@ Interactive study transcripts with click-to-seek, single-sentence looping, shado
   - **SenseVoice-Small (INT8, DirectML GPU)** · **Parakeet TDT 0.6B v3 (DirectML GPU)**
   - **Whisper (`whisper-rs`, CUDA / Vulkan / CPU)** incl. Small, Large-v3-Turbo, Kotoba-Whisper v2.0 (Japanese), Large-v3 — with optional **Beam Search (`beam=5`)** and automatic temperature fallback
   - **Qwen3-ASR-0.6B (INT8)** via isolated `sherpa-onnx` dynamic runtime
-  - **Hotwords / Contextual Biasing** (`initial_prompt` for Whisper, native `hotwords` for Qwen3-ASR) & a unified **Hallucination Filter + Repetition-Loop Detector** across all engines
+  - **Hotwords / Contextual Biasing** (`initial_prompt` for Whisper, native `hotwords` for Qwen3-ASR), **Overlap Chunking** (`0.75s` seam deduplication), **Hallucination Filter + Repetition-Loop Detector**, **Punctuation / Truecasing / Simple ITN**, and **Acoustic Boundary Alignment** across all engines
+- **Optional Speech Enhancement, Separation & Post-Correction (On-Demand Downloads)**:
+  - **Vocal Separation (`UVR-MDX-NET-Voc_FT`, ~64 MB)**: DirectML GPU / CPU fallback to strip heavy BGM on movies, anime, and variety shows
+  - **Neural Speech Denoising (`GTCRN Simple`, ~0.5 MB)**: Ultra-light 16 kHz streaming denoising without re-decoding
+  - **Speaker Diarization (`CAM++`, ~27 MB)**: Online cosine clustering tagging `[S1]` / `[S2]` speakers for podcasts and interviews
+  - **LLM Context Proofreading**: OpenAI-compatible presets for local free (Ollama, LM Studio), cloud free tier (Gemini, Groq, SiliconFlow, OpenRouter), and paid providers (DeepSeek, DashScope Qwen, OpenAI)
+  - **WER / CER Evaluation CLI**: Run `bun run scripts/eval-asr.ts <ref> <hyp>` or `--manifest <cases.json>` to benchmark ASR accuracy
 - **Japanese Furigana (振り仮名)**: Powered by pure-Rust **Vibrato** with on-demand **UniDic (~24 MB)** & **IPADIC (~7.7 MB)** dictionaries in Model Manager; automatic okurigana stripping, smart Chinese exclusion, synced `<ruby>` display in both the transcript list and video subtitle overlay, while preserving word-level highlighting & click-to-seek.
 - **Interactive Intensive-Listening Workbench**: Virtualized auto-scrolling transcript list, collapsible 2-step ASR bar, chunk-level Pause/Resume & live GPU duty-cycle throttling (`100%/75%/50%/25%`), per-`(model, language)` cached transcript switching & deletion, inline editing/notes, bookmarks, and `.srt` / `.vtt` / `.txt` / `.md` export.
 - **Unified Settings & Compact Custom UI**: Frameless `36px` custom Liquid Glass titlebar (replacing the native Windows titlebar), Dark/Light themes, `zh` / `en` / `ja` interface languages, searchable Win32 system font picker with live preview, customizable Models & `audio-cache` paths with safe cross-drive migration, and spring animations.
