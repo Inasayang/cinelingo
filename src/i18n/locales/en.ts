@@ -146,6 +146,11 @@ export const en: Record<TranslationKey, string> = {
     "Whisper Beam Search (beam=5) + temperature fallback enabled (higher accuracy, slightly slower)",
   "transcript.beamSearchOffTitle":
     "Whisper fast Greedy decoding + temperature fallback (click to enable Beam Search)",
+  "transcript.hotwordsLabel": "Hotwords",
+  "transcript.hotwordsTitle": "Configure hotwords / proper nouns (Whisper / Qwen3-ASR)",
+  "transcript.hotwordsPlaceholder": "Enter names or terms, separated by commas or newlines…",
+  "transcript.hotwordsHint": "Passed to Whisper initial_prompt and Qwen3-ASR hotwords for better proper-noun accuracy.",
+  "transcript.hotwordsClear": "Clear",
   "transcript.gpuLimitTitle":
     "GPU duty-cycle load limit (adjustable live mid-transcription to lower GPU load & heat)",
   "transcript.gpuLimitAria": "GPU load limit",

@@ -96,6 +96,8 @@ pub struct TranscribeRequest {
     pub gpu_load_limit_percent: Option<u8>,
     #[serde(default)]
     pub whisper_beam_search: bool,
+    #[serde(default)]
+    pub hotwords: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -324,7 +326,37 @@ struct CachedEngine {
     model_id: String,
     model_path: PathBuf,
     use_gpu: bool,
+    qwen3_hotwords: Option<String>,
     engine: Box<dyn AsrEngine>,
+}
+
+/// Normalize user-provided hotwords / proper nouns (split on commas, semicolons, or newlines;
+/// strip null bytes; deduplicate preserving order; cap total length for prompt safety).
+pub fn normalize_hotwords(raw: &str) -> Option<String> {
+    let cleaned = raw.replace('\0', "");
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut total_chars = 0usize;
+    const MAX_HOTWORDS_CHARS: usize = 1000;
+
+    for token in cleaned.split(|c| matches!(c, ',' | '，' | ';' | '；' | '\n' | '\r')) {
+        let term = token.trim();
+        if term.is_empty() || !seen.insert(term.to_string()) {
+            continue;
+        }
+        let add_len = term.chars().count() + if out.is_empty() { 0 } else { 2 };
+        if total_chars + add_len > MAX_HOTWORDS_CHARS {
+            break;
+        }
+        total_chars += add_len;
+        out.push(term);
+    }
+
+    if out.is_empty() {
+        None
+    } else {
+        Some(out.join(", "))
+    }
 }
 
 struct ActiveTask {
@@ -909,12 +941,20 @@ fn run_pipeline(
         0.28,
     );
 
+    let normalized_hotwords = normalize_hotwords(&req.hotwords);
+    let desired_qwen3_hotwords = if model_info.engine == AsrEngineKind::Qwen3Asr {
+        normalized_hotwords.clone()
+    } else {
+        None
+    };
+
     let mut engine_guard = cached_engine.lock().unwrap();
     let needs_reload = match engine_guard.as_ref() {
         Some(cached) => {
             cached.model_id != req.model_id
                 || cached.model_path != model_path
                 || cached.use_gpu != req.use_gpu
+                || cached.qwen3_hotwords != desired_qwen3_hotwords
         }
         None => true,
     };
@@ -932,6 +972,7 @@ fn run_pipeline(
             AsrEngineKind::Qwen3Asr => Box::new(qwen3_engine::Qwen3AsrEngine::load(
                 &model_path,
                 registry.sherpa_runtime_dir(),
+                desired_qwen3_hotwords.as_deref(),
             )?),
             AsrEngineKind::TinyAsr => Box::new(tinyasr_engine::TinyAsrEngine::load(
                 &model_path,
@@ -945,6 +986,7 @@ fn run_pipeline(
             model_id: req.model_id.clone(),
             model_path: model_path.clone(),
             use_gpu: req.use_gpu,
+            qwen3_hotwords: desired_qwen3_hotwords,
             engine: loaded,
         });
     }
@@ -955,6 +997,7 @@ fn run_pipeline(
             use_beam_search: req.whisper_beam_search,
             beam_size: 5,
             temperature_fallback: true,
+            initial_prompt: normalized_hotwords,
         });
     }
     let effective_language = if req.language.eq_ignore_ascii_case("auto") {
@@ -1331,6 +1374,16 @@ mod tests {
             cancel_elapsed < Duration::from_secs(1),
             "expected cancel wake-up well before 6s sleep, got {:?}",
             cancel_elapsed
+        );
+    }
+
+    #[test]
+    fn test_normalize_hotwords() {
+        assert_eq!(normalize_hotwords(""), None);
+        assert_eq!(normalize_hotwords("  , ， ; \n \0  "), None);
+        assert_eq!(
+            normalize_hotwords("CineLingo，Whisper; Qwen3\nCineLingo,  Rust\0"),
+            Some("CineLingo, Whisper, Qwen3, Rust".to_string())
         );
     }
 }

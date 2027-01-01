@@ -20,6 +20,7 @@ import {
   Sparkles,
   Square,
   Subtitles,
+  Tag,
   Trash2,
   X,
   Zap,
@@ -79,6 +80,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const selectedLanguage = useAppStore((s) => s.selectedLanguage);
   const useGpu = useAppStore((s) => s.useGpu);
   const whisperBeamSearch = useAppStore((s) => s.whisperBeamSearch);
+  const hotwords = useAppStore((s) => s.hotwords);
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const activeTaskId = useAppStore((s) => s.activeTaskId);
   const asrStage = useAppStore((s) => s.asrStage);
@@ -110,6 +112,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
   const setUseGpu = useAppStore((s) => s.setUseGpu);
   const setWhisperBeamSearch = useAppStore((s) => s.setWhisperBeamSearch);
+  const setHotwords = useAppStore((s) => s.setHotwords);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
   const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
@@ -137,6 +140,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const [noteDraft, setNoteDraft] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [hotwordsOpen, setHotwordsOpen] = useState(false);
   const [selectedEmbeddedPrimary, setSelectedEmbeddedPrimary] = useState<number>(0);
   const [selectedEmbeddedSecondary, setSelectedEmbeddedSecondary] = useState<number>(-1);
   const [extractingEmbedded, setExtractingEmbedded] = useState(false);
@@ -706,6 +710,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
         use_gpu: useGpu,
         gpu_load_limit_percent: gpuLoadLimitPercent,
         whisper_beam_search: whisperBeamSearch,
+        hotwords,
       });
       beginAsrTask(taskId);
     } catch (err) {
@@ -1196,6 +1201,58 @@ export const TranscriptPanel: React.FC = React.memo(() => {
               <Sparkles className="h-3.5 w-3.5" />
               <span>{t("transcript.beamSearchLabel")}</span>
             </button>
+          )}
+
+          {/* Hotwords / proper-noun contextual biasing (Whisper & Qwen3-ASR) */}
+          {(selectedModel?.engine === "whisper-rs" ||
+            selectedModel?.engine === "qwen3-asr") && (
+            <div className="relative">
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => setHotwordsOpen((v) => !v)}
+                title={t("transcript.hotwordsTitle")}
+                aria-expanded={hotwordsOpen}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 disabled:opacity-50 ${
+                  hotwords.trim()
+                    ? "border-mint/70 bg-mint/15 text-charcoal hover:bg-mint/25 dark:border-mint/45 dark:bg-mint/15 dark:text-mint dark:hover:bg-mint/25"
+                    : "border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/65 dark:hover:text-white"
+                }`}
+              >
+                <Tag className="h-3.5 w-3.5" />
+                <span>{t("transcript.hotwordsLabel")}</span>
+              </button>
+              <AnimatedDropdown
+                open={hotwordsOpen}
+                onClose={() => setHotwordsOpen(false)}
+                className="w-72 p-2.5"
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-charcoal dark:text-white">
+                    {t("transcript.hotwordsLabel")}
+                  </span>
+                  {hotwords.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setHotwords("")}
+                      className="text-[11px] text-muted transition hover:text-crimson dark:text-white/60 dark:hover:text-softred"
+                    >
+                      {t("transcript.hotwordsClear")}
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={3}
+                  value={hotwords}
+                  onChange={(e) => setHotwords(e.target.value)}
+                  placeholder={t("transcript.hotwordsPlaceholder")}
+                  className="w-full resize-none rounded-lg border border-charcoal/15 bg-white px-2 py-1.5 text-xs text-charcoal outline-none transition placeholder:text-muted/60 focus:border-mint dark:border-muted/35 dark:bg-black/50 dark:text-white dark:placeholder:text-white/40 dark:focus:border-mint"
+                />
+                <p className="mt-1.5 text-[10px] leading-relaxed text-muted dark:text-white/55">
+                  {t("transcript.hotwordsHint")}
+                </p>
+              </AnimatedDropdown>
+            </div>
           )}
 
           {/* Dynamic GPU Load Limit selector (adjustable live mid-transcription) */}

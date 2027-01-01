@@ -147,6 +147,11 @@ export const ja: Record<TranslationKey, string> = {
     "Whisper 高精度 Beam Search (beam=5) + 温度フォールバック有効（やや低速・高精度）",
   "transcript.beamSearchOffTitle":
     "Whisper 高速 Greedy デコード + 温度フォールバック（クリックで Beam Search を有効化）",
+  "transcript.hotwordsLabel": "ホットワード",
+  "transcript.hotwordsTitle": "固有名詞・専門用語ヒントを設定（Whisper / Qwen3-ASR 対応）",
+  "transcript.hotwordsPlaceholder": "人名や専門用語をカンマまたは改行区切りで入力…",
+  "transcript.hotwordsHint": "Whisper の initial_prompt と Qwen3-ASR の hotwords に渡し、固有名詞の認識率を向上します。",
+  "transcript.hotwordsClear": "クリア",
   "transcript.gpuLimitTitle":
     "GPU負荷上限（認識中もリアルタイム変更可能・チャンク間休止でGPU使用率と発熱を抑制）",
   "transcript.gpuLimitAria": "GPU 負荷上限",

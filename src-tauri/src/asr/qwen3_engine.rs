@@ -448,7 +448,7 @@ impl Drop for Qwen3AsrEngine {
 }
 
 impl Qwen3AsrEngine {
-    pub fn load(model_dir: &Path, runtime_dir: &Path) -> Result<Self> {
+    pub fn load(model_dir: &Path, runtime_dir: &Path, hotwords: Option<&str>) -> Result<Self> {
         let conv_path = model_dir.join("conv_frontend.onnx");
         let encoder_path = if model_dir.join("encoder.int8.onnx").exists() {
             model_dir.join("encoder.int8.onnx")
@@ -496,6 +496,14 @@ impl Qwen3AsrEngine {
         };
         cfg.model_config.num_threads = threads;
         cfg.model_config.provider = c_provider.as_ptr();
+        let c_hotwords = hotwords
+            .map(|s| s.replace('\0', ""))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(CString::new)
+            .transpose()
+            .map_err(|_| anyhow!("热词包含非法空字节"))?;
+
         cfg.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
             conv_frontend: c_conv.as_ptr(),
             encoder: c_enc.as_ptr(),
@@ -506,7 +514,9 @@ impl Qwen3AsrEngine {
             temperature: 1e-6,
             top_p: 0.8,
             seed: 42,
-            hotwords: ptr::null(),
+            hotwords: c_hotwords
+                .as_ref()
+                .map_or(ptr::null(), |s| s.as_ptr()),
         };
         cfg.decoding_method = c_decoding.as_ptr();
         cfg.max_active_paths = 4;

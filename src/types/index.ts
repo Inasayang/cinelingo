@@ -251,6 +251,7 @@ export interface TranscribeRequest {
   use_gpu: boolean;
   gpu_load_limit_percent?: number;
   whisper_beam_search?: boolean;
+  hotwords?: string;
 }
 
 export interface AsrStatusEvent {

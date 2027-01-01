@@ -134,6 +134,11 @@ export const zh = {
     "Whisper 高精度 Beam Search (beam=5) + 温度回退已开启（速度略慢，准确率与标点更稳）",
   "transcript.beamSearchOffTitle":
     "Whisper 快速 Greedy 解码 + 温度回退（点击切换为高精度 Beam Search）",
+  "transcript.hotwordsLabel": "热词",
+  "transcript.hotwordsTitle": "配置热词 / 专有名词提示（Whisper / Qwen3-ASR 生效）",
+  "transcript.hotwordsPlaceholder": "输入人名、术语或专有名词，用逗号或换行分隔…",
+  "transcript.hotwordsHint": "支持 Whisper initial_prompt 与 Qwen3-ASR hotwords，提高专有名词识别率。",
+  "transcript.hotwordsClear": "清空",
   "transcript.gpuLimitTitle":
     "GPU 占空比负载上限（支持识别中途实时调整，通过分片间休眠降低平均 GPU 占用与发热）",
   "transcript.gpuLimitAria": "GPU 负载上限",

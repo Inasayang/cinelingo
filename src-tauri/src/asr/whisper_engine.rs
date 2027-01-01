@@ -14,11 +14,12 @@ use whisper_rs::{
     WhisperState,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhisperDecodeOptions {
     pub use_beam_search: bool,
     pub beam_size: i32,
     pub temperature_fallback: bool,
+    pub initial_prompt: Option<String>,
 }
 
 impl Default for WhisperDecodeOptions {
@@ -27,12 +28,13 @@ impl Default for WhisperDecodeOptions {
             use_beam_search: false,
             beam_size: 5,
             temperature_fallback: true,
+            initial_prompt: None,
         }
     }
 }
 
 #[cfg(feature = "whisper")]
-fn build_sampling_strategy(opts: WhisperDecodeOptions) -> SamplingStrategy {
+fn build_sampling_strategy(opts: &WhisperDecodeOptions) -> SamplingStrategy {
     if opts.use_beam_search {
         SamplingStrategy::BeamSearch {
             beam_size: opts.beam_size.clamp(1, 10),
@@ -130,13 +132,19 @@ impl AsrEngine for WhisperEngine {
             return Ok(Vec::new());
         }
 
-        let mut params = FullParams::new(build_sampling_strategy(self.decode_opts));
+        let mut params = FullParams::new(build_sampling_strategy(&self.decode_opts));
         let (temperature, temp_inc, entropy_thold, logprob_thold) =
             resolve_temperature_params(self.decode_opts.temperature_fallback);
         params.set_temperature(temperature);
         params.set_temperature_inc(temp_inc);
         params.set_entropy_thold(entropy_thold);
         params.set_logprob_thold(logprob_thold);
+        if let Some(prompt) = self.decode_opts.initial_prompt.as_deref() {
+            let safe_prompt = prompt.replace('\0', "").trim().to_string();
+            if !safe_prompt.is_empty() {
+                params.set_initial_prompt(&safe_prompt);
+            }
+        }
 
         let threads = std::thread::available_parallelism()
             .map(|n| (n.get() * 3 / 4).clamp(2, 8) as i32)
@@ -452,14 +460,15 @@ mod tests {
     #[cfg(feature = "whisper")]
     #[test]
     fn test_build_sampling_strategy_and_temp_fallback() {
-        match build_sampling_strategy(WhisperDecodeOptions::default()) {
+        match build_sampling_strategy(&WhisperDecodeOptions::default()) {
             SamplingStrategy::Greedy { best_of } => assert_eq!(best_of, 1),
             _ => panic!("default should use Greedy"),
         }
-        match build_sampling_strategy(WhisperDecodeOptions {
+        match build_sampling_strategy(&WhisperDecodeOptions {
             use_beam_search: true,
             beam_size: 25,
             temperature_fallback: true,
+            initial_prompt: None,
         }) {
             SamplingStrategy::BeamSearch { beam_size, .. } => assert_eq!(beam_size, 10),
             _ => panic!("expected clamped BeamSearch"),

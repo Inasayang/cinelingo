@@ -22,6 +22,7 @@ const LOCALE_STORAGE_KEY = "cinelingo_locale";
 const FONT_STORAGE_KEY = "cinelingo_font_family";
 const FURIGANA_STORAGE_KEY = "cinelingo_show_furigana";
 const WHISPER_BEAM_STORAGE_KEY = "cinelingo_whisper_beam_search";
+const HOTWORDS_STORAGE_KEY = "cinelingo_asr_hotwords";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -94,6 +95,16 @@ export function readInitialWhisperBeamSearch(): boolean {
     // Ignore storage access errors in restricted environments
   }
   return false;
+}
+
+export function readInitialHotwords(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(HOTWORDS_STORAGE_KEY) ?? "";
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return "";
 }
 
 export function applyThemeToDom(theme: ThemeMode): void {
@@ -206,6 +217,7 @@ interface AppStoreState {
   selectedLanguage: string;
   useGpu: boolean;
   whisperBeamSearch: boolean;
+  hotwords: string;
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -265,6 +277,7 @@ interface AppStoreState {
   setSelectedLanguage: (lang: string) => void;
   setUseGpu: (useGpu: boolean) => void;
   setWhisperBeamSearch: (enabled: boolean) => void;
+  setHotwords: (hotwords: string) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -349,6 +362,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   selectedLanguage: "auto",
   useGpu: true,
   whisperBeamSearch: readInitialWhisperBeamSearch(),
+  hotwords: readInitialHotwords(),
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -504,6 +518,16 @@ export const useAppStore = create<AppStoreState>((set) => ({
       }
     }
     set({ whisperBeamSearch });
+  },
+  setHotwords: (hotwords) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(HOTWORDS_STORAGE_KEY, hotwords);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ hotwords });
   },
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>
