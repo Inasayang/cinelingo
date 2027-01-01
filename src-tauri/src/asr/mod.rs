@@ -6,6 +6,7 @@ pub mod qwen3_engine;
 pub mod sensevoice;
 pub mod tinyasr_engine;
 pub mod vad;
+pub mod vocal_sep;
 pub mod whisper_engine;
 
 use crate::{
@@ -105,6 +106,10 @@ pub struct TranscribeRequest {
     pub denoise_enabled: bool,
     #[serde(default)]
     pub denoise_model_id: String,
+    #[serde(default)]
+    pub vocal_sep_enabled: bool,
+    #[serde(default)]
+    pub vocal_sep_model_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1016,6 +1021,25 @@ fn run_pipeline(
         req.language.as_str()
     };
 
+    let vocal_sep_model_path: Option<PathBuf> = if req.vocal_sep_enabled {
+        let model_id = if req.vocal_sep_model_id.trim().is_empty() {
+            "uvr-mdx-voc-ft"
+        } else {
+            req.vocal_sep_model_id.trim()
+        };
+        match registry.resolve_model_entry_path(model_id) {
+            Ok(p) if p.is_file() => Some(p),
+            _ => {
+                tracing::warn!(
+                    "Requested vocal separation model '{model_id}' is not downloaded; proceeding without vocal separation"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let denoise_model_path: Option<PathBuf> = if req.denoise_enabled {
         let model_id = if req.denoise_model_id.trim().is_empty() {
             "gtcrn-simple"
@@ -1096,20 +1120,37 @@ fn run_pipeline(
         }
 
         let raw_audio_slice = &samples_16k[chunk.start_sample..chunk.end_sample];
-        let denoised_buf;
-        let audio_slice: &[f32] = if let Some(ref model_p) = denoise_model_path {
-            match denoise::enhance_speech_16k(model_p, raw_audio_slice) {
-                Ok(enhanced) => {
-                    denoised_buf = enhanced;
-                    &denoised_buf
+        let separated_buf;
+        let post_sep_slice: &[f32] = if let Some(ref sep_p) = vocal_sep_model_path {
+            match vocal_sep::separate_vocals_16k(sep_p, raw_audio_slice, req.use_gpu) {
+                Ok(vocals) => {
+                    separated_buf = vocals;
+                    &separated_buf
                 }
                 Err(err) => {
-                    tracing::warn!("GTCRN denoise failed on chunk {chunk_idx} ({err}), using raw audio");
+                    tracing::warn!(
+                        "Vocal separation failed on chunk {chunk_idx} ({err}), using raw audio"
+                    );
                     raw_audio_slice
                 }
             }
         } else {
             raw_audio_slice
+        };
+        let denoised_buf;
+        let audio_slice: &[f32] = if let Some(ref model_p) = denoise_model_path {
+            match denoise::enhance_speech_16k(model_p, post_sep_slice) {
+                Ok(enhanced) => {
+                    denoised_buf = enhanced;
+                    &denoised_buf
+                }
+                Err(err) => {
+                    tracing::warn!("GTCRN denoise failed on chunk {chunk_idx} ({err}), using previous stage audio");
+                    post_sep_slice
+                }
+            }
+        } else {
+            post_sep_slice
         };
         let chunk_rms = hallucination::compute_rms(audio_slice);
         let chunk_start = Instant::now();

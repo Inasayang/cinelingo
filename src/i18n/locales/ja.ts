@@ -160,6 +160,11 @@ export const ja: Record<TranslationKey, string> = {
   "transcript.denoiseMissing": "未ダウンロード",
   "transcript.denoiseDownloadHint": "「モデル管理 → VAD・辞書」から選択したモデルをダウンロードしてください。",
   "transcript.denoiseOpenModels": "モデル管理を開く",
+  "transcript.vocalSepLabel": "ボーカル分離",
+  "transcript.vocalSepTitle": "オプションのボーカル/BGM分離（再デコード不要）",
+  "transcript.vocalSepEnable": "ボーカル分離を有効にする",
+  "transcript.vocalSepModelLabel": "分離モデル",
+  "transcript.vocalSepDownloadHint": "「モデル管理 → VAD・辞書」から選択したボーカル分離モデルをダウンロードしてください。",
   "transcript.gpuLimitTitle":
     "GPU負荷上限（認識中もリアルタイム変更可能・チャンク間休止でGPU使用率と発熱を抑制）",
   "transcript.gpuLimitAria": "GPU 負荷上限",

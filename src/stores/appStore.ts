@@ -25,6 +25,8 @@ const WHISPER_BEAM_STORAGE_KEY = "cinelingo_whisper_beam_search";
 const HOTWORDS_STORAGE_KEY = "cinelingo_asr_hotwords";
 const DENOISE_ENABLED_STORAGE_KEY = "cinelingo_denoise_enabled";
 const DENOISE_MODEL_STORAGE_KEY = "cinelingo_denoise_model_id";
+const VOCAL_SEP_ENABLED_STORAGE_KEY = "cinelingo_vocal_sep_enabled";
+const VOCAL_SEP_MODEL_STORAGE_KEY = "cinelingo_vocal_sep_model_id";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -128,6 +130,27 @@ export function readInitialDenoiseModelId(): string {
     // Ignore storage access errors in restricted environments
   }
   return "gtcrn-simple";
+}
+
+export function readInitialVocalSepEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(VOCAL_SEP_ENABLED_STORAGE_KEY) === "true";
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return false;
+}
+
+export function readInitialVocalSepModelId(): string {
+  if (typeof window === "undefined") return "uvr-mdx-voc-ft";
+  try {
+    const saved = window.localStorage.getItem(VOCAL_SEP_MODEL_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return "uvr-mdx-voc-ft";
 }
 
 export function applyThemeToDom(theme: ThemeMode): void {
@@ -243,6 +266,8 @@ interface AppStoreState {
   hotwords: string;
   denoiseEnabled: boolean;
   denoiseModelId: string;
+  vocalSepEnabled: boolean;
+  vocalSepModelId: string;
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -305,6 +330,8 @@ interface AppStoreState {
   setHotwords: (hotwords: string) => void;
   setDenoiseEnabled: (enabled: boolean) => void;
   setDenoiseModelId: (modelId: string) => void;
+  setVocalSepEnabled: (enabled: boolean) => void;
+  setVocalSepModelId: (modelId: string) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -392,6 +419,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
   hotwords: readInitialHotwords(),
   denoiseEnabled: readInitialDenoiseEnabled(),
   denoiseModelId: readInitialDenoiseModelId(),
+  vocalSepEnabled: readInitialVocalSepEnabled(),
+  vocalSepModelId: readInitialVocalSepModelId(),
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -580,6 +609,29 @@ export const useAppStore = create<AppStoreState>((set) => ({
       }
     }
     set({ denoiseModelId });
+  },
+  setVocalSepEnabled: (vocalSepEnabled) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          VOCAL_SEP_ENABLED_STORAGE_KEY,
+          vocalSepEnabled ? "true" : "false"
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ vocalSepEnabled });
+  },
+  setVocalSepModelId: (vocalSepModelId) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(VOCAL_SEP_MODEL_STORAGE_KEY, vocalSepModelId);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ vocalSepModelId });
   },
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>

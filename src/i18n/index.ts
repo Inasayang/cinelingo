@@ -173,6 +173,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
         "Ultra-light ~0.5 MB 16 kHz streaming neural speech denoiser (from sherpa-onnx official releases). Toggle on per transcription to suppress background hiss, wind, and ambient noise without re-decoding.",
       recommended_for: "Noisy recordings / podcasts / heavy background hum",
     },
+    "uvr-mdx-voc-ft": {
+      supported_languages: "All languages (language-agnostic)",
+      short_lang_hint: "Vocal Sep · Strip BGM",
+      description:
+        "Classic UVR MDX-Net vocal separator (~64 MB). Strips heavy background music and sound effects before ASR to reduce hallucinations on movies, anime, and variety shows (DirectML GPU with CPU fallback).",
+      recommended_for: "Heavy BGM / movies / anime / variety shows",
+    },
   },
   ja: {
     "tinyasr-en-int4": {
@@ -281,6 +288,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
       description:
         "約 0.5 MB の超軽量 16 kHz ストリーミングニューラルノイズ除去モデル（sherpa-onnx 公式リリース）。再デコード不要で、必要に応じて環境音・風切り音・背景ノイズを抑制できます。",
       recommended_for: "ノイズの多い録音・ポッドキャスト・屋外収録向け",
+    },
+    "uvr-mdx-voc-ft": {
+      supported_languages: "全言語対応（言語非依存）",
+      short_lang_hint: "ボーカル分離 · BGM除去",
+      description:
+        "定番の UVR MDX-Net ボーカル分離モデル（約 64 MB）。ASR 前に BGM や効果音を分離し、映画・アニメ・バラエティ番組の誤認識やハルシネーションを大幅に軽減します（DirectML GPU 優先・CPU 自動フォールバック）。",
+      recommended_for: "強い BGM・映画・アニメ・バラエティの精聴向け",
     },
   },
 };

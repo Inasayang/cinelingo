@@ -147,6 +147,11 @@ export const zh = {
   "transcript.denoiseMissing": "未下载",
   "transcript.denoiseDownloadHint": "请先在「模型管理 → VAD 与词典」下载所选降噪模型。",
   "transcript.denoiseOpenModels": "去模型管理下载",
+  "transcript.vocalSepLabel": "人声分离",
+  "transcript.vocalSepTitle": "可选人声/伴奏分离（剥离强 BGM 后再识别，无需重解码）",
+  "transcript.vocalSepEnable": "开启人声分离",
+  "transcript.vocalSepModelLabel": "分离模型",
+  "transcript.vocalSepDownloadHint": "请先在「模型管理 → VAD 与词典」下载所选人声分离模型。",
   "transcript.gpuLimitTitle":
     "GPU 占空比负载上限（支持识别中途实时调整，通过分片间休眠降低平均 GPU 占用与发热）",
   "transcript.gpuLimitAria": "GPU 负载上限",

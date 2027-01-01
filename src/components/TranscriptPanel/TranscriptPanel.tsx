@@ -14,6 +14,7 @@ import {
   Gauge,
   Languages,
   Loader2,
+  Mic,
   Pause,
   Play,
   RefreshCw,
@@ -84,6 +85,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const hotwords = useAppStore((s) => s.hotwords);
   const denoiseEnabled = useAppStore((s) => s.denoiseEnabled);
   const denoiseModelId = useAppStore((s) => s.denoiseModelId);
+  const vocalSepEnabled = useAppStore((s) => s.vocalSepEnabled);
+  const vocalSepModelId = useAppStore((s) => s.vocalSepModelId);
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const activeTaskId = useAppStore((s) => s.activeTaskId);
   const asrStage = useAppStore((s) => s.asrStage);
@@ -118,6 +121,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const setHotwords = useAppStore((s) => s.setHotwords);
   const setDenoiseEnabled = useAppStore((s) => s.setDenoiseEnabled);
   const setDenoiseModelId = useAppStore((s) => s.setDenoiseModelId);
+  const setVocalSepEnabled = useAppStore((s) => s.setVocalSepEnabled);
+  const setVocalSepModelId = useAppStore((s) => s.setVocalSepModelId);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
   const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
@@ -147,6 +152,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [hotwordsOpen, setHotwordsOpen] = useState(false);
   const [denoiseOpen, setDenoiseOpen] = useState(false);
+  const [vocalSepOpen, setVocalSepOpen] = useState(false);
   const [selectedEmbeddedPrimary, setSelectedEmbeddedPrimary] = useState<number>(0);
   const [selectedEmbeddedSecondary, setSelectedEmbeddedSecondary] = useState<number>(-1);
   const [extractingEmbedded, setExtractingEmbedded] = useState(false);
@@ -719,6 +725,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
         hotwords,
         denoise_enabled: denoiseEnabled,
         denoise_model_id: denoiseModelId,
+        vocal_sep_enabled: vocalSepEnabled,
+        vocal_sep_model_id: vocalSepModelId,
       });
       beginAsrTask(taskId);
     } catch (err) {
@@ -1346,6 +1354,102 @@ export const TranscriptPanel: React.FC = React.memo(() => {
                         type="button"
                         onClick={() => {
                           setDenoiseOpen(false);
+                          setShowModelModal(true);
+                        }}
+                        className="mt-1.5 inline-flex items-center rounded-md bg-honey px-2 py-1 text-[10px] font-semibold text-black transition hover:bg-cream"
+                      >
+                        {t("transcript.denoiseOpenModels")}
+                      </button>
+                    </div>
+                  )}
+                </AnimatedDropdown>
+              </div>
+            );
+          })()}
+
+          {/* Optional Vocal / BGM Separation toggle + model picker */}
+          {(() => {
+            const sepModels = (modelsOverview?.models ?? []).filter((m) =>
+              m.id.startsWith("uvr-mdx-")
+            );
+            const activeSepModel =
+              sepModels.find((m) => m.id === vocalSepModelId) ?? sepModels[0];
+            const sepReady = activeSepModel?.downloaded ?? false;
+            const sepOptions: AnimatedSelectOption<string>[] = sepModels.map((m) => ({
+              value: m.id,
+              label: m.name,
+              meta: m.downloaded ? t("transcript.denoiseReady") : t("transcript.denoiseMissing"),
+            }));
+
+            return (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => setVocalSepOpen((v) => !v)}
+                  title={t("transcript.vocalSepTitle")}
+                  aria-expanded={vocalSepOpen}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 disabled:opacity-50 ${
+                    vocalSepEnabled && sepReady
+                      ? "border-mint/70 bg-mint/15 text-charcoal hover:bg-mint/25 dark:border-mint/45 dark:bg-mint/15 dark:text-mint dark:hover:bg-mint/25"
+                      : vocalSepEnabled && !sepReady
+                        ? "border-honey bg-cream/60 text-charcoal hover:bg-cream dark:border-honey/50 dark:bg-honey/15 dark:text-honey"
+                        : "border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/65 dark:hover:text-white"
+                  }`}
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                  <span>{t("transcript.vocalSepLabel")}</span>
+                </button>
+                <AnimatedDropdown
+                  open={vocalSepOpen}
+                  onClose={() => setVocalSepOpen(false)}
+                  className="w-72 p-2.5"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-charcoal dark:text-white">
+                      {t("transcript.vocalSepEnable")}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={vocalSepEnabled}
+                      onClick={() => setVocalSepEnabled(!vocalSepEnabled)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                        vocalSepEnabled
+                          ? "border-mint bg-mint"
+                          : "border-charcoal/20 bg-charcoal/15 dark:border-muted/40 dark:bg-charcoal"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                          vocalSepEnabled ? "translate-x-4" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {sepOptions.length > 0 && (
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-medium text-muted dark:text-white/60">
+                        {t("transcript.vocalSepModelLabel")}
+                      </span>
+                      <AnimatedSelect
+                        value={activeSepModel?.id ?? vocalSepModelId}
+                        onChange={(val) => setVocalSepModelId(val)}
+                        options={sepOptions}
+                        className="w-full"
+                        menuMinWidth={250}
+                      />
+                    </div>
+                  )}
+
+                  {activeSepModel && !sepReady && (
+                    <div className="mt-2 rounded-lg border border-honey/60 bg-cream/60 p-2 text-[10px] leading-relaxed text-charcoal dark:border-honey/40 dark:bg-honey/15 dark:text-honey">
+                      <p>{t("transcript.vocalSepDownloadHint")}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVocalSepOpen(false);
                           setShowModelModal(true);
                         }}
                         className="mt-1.5 inline-flex items-center rounded-md bg-honey px-2 py-1 text-[10px] font-semibold text-black transition hover:bg-cream"

@@ -605,6 +605,31 @@ impl ModelRegistry {
                 hf_repo: None,
                 hf_revision: "main".into(),
             },
+            ModelInfo {
+                id: "uvr-mdx-voc-ft".into(),
+                name: "UVR-MDX-Net Vocals FT (人声/伴奏分离)".into(),
+                engine: AsrEngineKind::SensevoiceSmall,
+                category: ModelCategory::Vad,
+                precision: "ONNX".into(),
+                is_vad: true,
+                gpu_support: "DirectML GPU".into(),
+                supported_languages: "全语种通用（与语言无关）".into(),
+                short_lang_hint: "人声分离 · 去BGM".into(),
+                default_language_hint: None,
+                description: "经典 UVR MDX-Net 人声分离模型（~64 MB），可在识别前剥离强 BGM、音乐与音效，显著降低动漫/电影/综艺素材的误识别与乱码率（优先 DirectML GPU，失败自动回退 CPU）。".into(),
+                size_label: "~64 MB".into(),
+                ram_hint: "~650 MB".into(),
+                recommended_for: "强BGM / 电影 / 动漫 / 综艺精听推荐".into(),
+                files: vec![ModelFileSpec {
+                    filename: "UVR-MDX-NET-Voc_FT.onnx".into(),
+                    hf_repo: "TRvlvr/model_repo".into(),
+                    hf_path: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx".into(),
+                }],
+                entry_file: "UVR-MDX-NET-Voc_FT.onnx".into(),
+                is_custom_model: false,
+                hf_repo: None,
+                hf_revision: "main".into(),
+            },
         ];
 
         let builtin_models: Vec<ModelInfo> = models

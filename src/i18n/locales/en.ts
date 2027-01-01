@@ -159,6 +159,11 @@ export const en: Record<TranslationKey, string> = {
   "transcript.denoiseMissing": "Not downloaded",
   "transcript.denoiseDownloadHint": "Download the selected denoise model under Model Manager → VAD & Dictionaries.",
   "transcript.denoiseOpenModels": "Open Model Manager",
+  "transcript.vocalSepLabel": "Vocals",
+  "transcript.vocalSepTitle": "Optional vocal separation (strip heavy BGM before ASR, no re-decode)",
+  "transcript.vocalSepEnable": "Enable vocal separation",
+  "transcript.vocalSepModelLabel": "Separation model",
+  "transcript.vocalSepDownloadHint": "Download the selected vocal separation model under Model Manager → VAD & Dictionaries.",
   "transcript.gpuLimitTitle":
     "GPU duty-cycle load limit (adjustable live mid-transcription to lower GPU load & heat)",
   "transcript.gpuLimitAria": "GPU load limit",

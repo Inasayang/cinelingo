@@ -254,6 +254,8 @@ export interface TranscribeRequest {
   hotwords?: string;
   denoise_enabled?: boolean;
   denoise_model_id?: string;
+  vocal_sep_enabled?: boolean;
+  vocal_sep_model_id?: string;
 }
 
 export interface AsrStatusEvent {
