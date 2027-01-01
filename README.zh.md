@@ -11,7 +11,7 @@
 ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![Bun](https://img.shields.io/badge/Bun-Package%20Manager-FBF0DF?logo=bun&logoColor=black)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-green)
+[![License](https://img.shields.io/badge/License-MIT-green)](./LICENSE)
 
 <br />
 
@@ -85,4 +85,4 @@ bun run tauri build
 
 ## 开源协议
 
-本项目基于 **MIT License** 开源。
+本项目基于 [**MIT License**](./LICENSE) 开源。
