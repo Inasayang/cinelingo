@@ -152,6 +152,11 @@ export const zh = {
   "transcript.vocalSepEnable": "开启人声分离",
   "transcript.vocalSepModelLabel": "分离模型",
   "transcript.vocalSepDownloadHint": "请先在「模型管理 → VAD 与词典」下载所选人声分离模型。",
+  "transcript.diarizationLabel": "说话人",
+  "transcript.diarizationTitle": "可选说话人分离（在线声纹聚类，自动标注 [S1] / [S2]）",
+  "transcript.diarizationEnable": "开启说话人分离",
+  "transcript.diarizationModelLabel": "声纹模型",
+  "transcript.diarizationDownloadHint": "请先在「模型管理 → VAD 与词典」下载所选声纹模型。",
   "transcript.gpuLimitTitle":
     "GPU 占空比负载上限（支持识别中途实时调整，通过分片间休眠降低平均 GPU 占用与发热）",
   "transcript.gpuLimitAria": "GPU 负载上限",

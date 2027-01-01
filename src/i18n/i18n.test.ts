@@ -32,6 +32,7 @@ const ALL_BUILTIN_MODEL_IDS = [
   "vibrato-ipadic",
   "gtcrn-simple",
   "uvr-mdx-voc-ft",
+  "campplus-zh-en",
 ] as const;
 
 describe("i18n locale dictionaries", () => {

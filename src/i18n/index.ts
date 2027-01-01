@@ -180,6 +180,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
         "Classic UVR MDX-Net vocal separator (~64 MB). Strips heavy background music and sound effects before ASR to reduce hallucinations on movies, anime, and variety shows (DirectML GPU with CPU fallback).",
       recommended_for: "Heavy BGM / movies / anime / variety shows",
     },
+    "campplus-zh-en": {
+      supported_languages: "All languages (ZH/EN tuned)",
+      short_lang_hint: "Diarization · S1/S2",
+      description:
+        "Alibaba 3D-Speaker CAM++ speaker embedding model (~27 MB). Clusters speech chunks online by cosine similarity and tags segments with [S1] / [S2] speaker labels for podcasts and multi-speaker interviews.",
+      recommended_for: "Podcasts / interviews / multi-speaker dialogues",
+    },
   },
   ja: {
     "tinyasr-en-int4": {
@@ -295,6 +302,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
       description:
         "定番の UVR MDX-Net ボーカル分離モデル（約 64 MB）。ASR 前に BGM や効果音を分離し、映画・アニメ・バラエティ番組の誤認識やハルシネーションを大幅に軽減します（DirectML GPU 優先・CPU 自動フォールバック）。",
       recommended_for: "強い BGM・映画・アニメ・バラエティの精聴向け",
+    },
+    "campplus-zh-en": {
+      supported_languages: "全言語対応（中/英最適化）",
+      short_lang_hint: "話者分離 · S1/S2",
+      description:
+        "Alibaba 3D-Speaker CAM++ 話者埋め込みモデル（約 27 MB）。音声チャンクをコサイン類似度でオンラインクラスタリングし、[S1] / [S2] ラベルを自動付与します。",
+      recommended_for: "ポッドキャスト・インタビュー・複数人会話向け",
     },
   },
 };

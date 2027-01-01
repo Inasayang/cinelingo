@@ -24,6 +24,7 @@ import {
   Subtitles,
   Tag,
   Trash2,
+  Users,
   X,
   Zap,
 } from "lucide-react";
@@ -87,6 +88,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const denoiseModelId = useAppStore((s) => s.denoiseModelId);
   const vocalSepEnabled = useAppStore((s) => s.vocalSepEnabled);
   const vocalSepModelId = useAppStore((s) => s.vocalSepModelId);
+  const diarizationEnabled = useAppStore((s) => s.diarizationEnabled);
+  const diarizationModelId = useAppStore((s) => s.diarizationModelId);
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const activeTaskId = useAppStore((s) => s.activeTaskId);
   const asrStage = useAppStore((s) => s.asrStage);
@@ -123,6 +126,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const setDenoiseModelId = useAppStore((s) => s.setDenoiseModelId);
   const setVocalSepEnabled = useAppStore((s) => s.setVocalSepEnabled);
   const setVocalSepModelId = useAppStore((s) => s.setVocalSepModelId);
+  const setDiarizationEnabled = useAppStore((s) => s.setDiarizationEnabled);
+  const setDiarizationModelId = useAppStore((s) => s.setDiarizationModelId);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
   const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
@@ -153,6 +158,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const [hotwordsOpen, setHotwordsOpen] = useState(false);
   const [denoiseOpen, setDenoiseOpen] = useState(false);
   const [vocalSepOpen, setVocalSepOpen] = useState(false);
+  const [diarizationOpen, setDiarizationOpen] = useState(false);
   const [selectedEmbeddedPrimary, setSelectedEmbeddedPrimary] = useState<number>(0);
   const [selectedEmbeddedSecondary, setSelectedEmbeddedSecondary] = useState<number>(-1);
   const [extractingEmbedded, setExtractingEmbedded] = useState(false);
@@ -727,6 +733,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
         denoise_model_id: denoiseModelId,
         vocal_sep_enabled: vocalSepEnabled,
         vocal_sep_model_id: vocalSepModelId,
+        diarization_enabled: diarizationEnabled,
+        diarization_model_id: diarizationModelId,
       });
       beginAsrTask(taskId);
     } catch (err) {
@@ -1450,6 +1458,102 @@ export const TranscriptPanel: React.FC = React.memo(() => {
                         type="button"
                         onClick={() => {
                           setVocalSepOpen(false);
+                          setShowModelModal(true);
+                        }}
+                        className="mt-1.5 inline-flex items-center rounded-md bg-honey px-2 py-1 text-[10px] font-semibold text-black transition hover:bg-cream"
+                      >
+                        {t("transcript.denoiseOpenModels")}
+                      </button>
+                    </div>
+                  )}
+                </AnimatedDropdown>
+              </div>
+            );
+          })()}
+
+          {/* Optional Speaker Diarization toggle + model picker */}
+          {(() => {
+            const spkModels = (modelsOverview?.models ?? []).filter((m) =>
+              m.id.startsWith("campplus-")
+            );
+            const activeSpkModel =
+              spkModels.find((m) => m.id === diarizationModelId) ?? spkModels[0];
+            const spkReady = activeSpkModel?.downloaded ?? false;
+            const spkOptions: AnimatedSelectOption<string>[] = spkModels.map((m) => ({
+              value: m.id,
+              label: m.name,
+              meta: m.downloaded ? t("transcript.denoiseReady") : t("transcript.denoiseMissing"),
+            }));
+
+            return (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => setDiarizationOpen((v) => !v)}
+                  title={t("transcript.diarizationTitle")}
+                  aria-expanded={diarizationOpen}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 disabled:opacity-50 ${
+                    diarizationEnabled && spkReady
+                      ? "border-mint/70 bg-mint/15 text-charcoal hover:bg-mint/25 dark:border-mint/45 dark:bg-mint/15 dark:text-mint dark:hover:bg-mint/25"
+                      : diarizationEnabled && !spkReady
+                        ? "border-honey bg-cream/60 text-charcoal hover:bg-cream dark:border-honey/50 dark:bg-honey/15 dark:text-honey"
+                        : "border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/65 dark:hover:text-white"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>{t("transcript.diarizationLabel")}</span>
+                </button>
+                <AnimatedDropdown
+                  open={diarizationOpen}
+                  onClose={() => setDiarizationOpen(false)}
+                  className="w-72 p-2.5"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-charcoal dark:text-white">
+                      {t("transcript.diarizationEnable")}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={diarizationEnabled}
+                      onClick={() => setDiarizationEnabled(!diarizationEnabled)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                        diarizationEnabled
+                          ? "border-mint bg-mint"
+                          : "border-charcoal/20 bg-charcoal/15 dark:border-muted/40 dark:bg-charcoal"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                          diarizationEnabled ? "translate-x-4" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {spkOptions.length > 0 && (
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-medium text-muted dark:text-white/60">
+                        {t("transcript.diarizationModelLabel")}
+                      </span>
+                      <AnimatedSelect
+                        value={activeSpkModel?.id ?? diarizationModelId}
+                        onChange={(val) => setDiarizationModelId(val)}
+                        options={spkOptions}
+                        className="w-full"
+                        menuMinWidth={250}
+                      />
+                    </div>
+                  )}
+
+                  {activeSpkModel && !spkReady && (
+                    <div className="mt-2 rounded-lg border border-honey/60 bg-cream/60 p-2 text-[10px] leading-relaxed text-charcoal dark:border-honey/40 dark:bg-honey/15 dark:text-honey">
+                      <p>{t("transcript.diarizationDownloadHint")}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDiarizationOpen(false);
                           setShowModelModal(true);
                         }}
                         className="mt-1.5 inline-flex items-center rounded-md bg-honey px-2 py-1 text-[10px] font-semibold text-black transition hover:bg-cream"

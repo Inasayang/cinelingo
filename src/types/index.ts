@@ -256,6 +256,8 @@ export interface TranscribeRequest {
   denoise_model_id?: string;
   vocal_sep_enabled?: boolean;
   vocal_sep_model_id?: string;
+  diarization_enabled?: boolean;
+  diarization_model_id?: string;
 }
 
 export interface AsrStatusEvent {

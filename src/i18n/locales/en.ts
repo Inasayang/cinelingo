@@ -164,6 +164,11 @@ export const en: Record<TranslationKey, string> = {
   "transcript.vocalSepEnable": "Enable vocal separation",
   "transcript.vocalSepModelLabel": "Separation model",
   "transcript.vocalSepDownloadHint": "Download the selected vocal separation model under Model Manager → VAD & Dictionaries.",
+  "transcript.diarizationLabel": "Speakers",
+  "transcript.diarizationTitle": "Optional speaker diarization (online clustering, tags [S1] / [S2])",
+  "transcript.diarizationEnable": "Enable speaker diarization",
+  "transcript.diarizationModelLabel": "Speaker model",
+  "transcript.diarizationDownloadHint": "Download the selected speaker model under Model Manager → VAD & Dictionaries.",
   "transcript.gpuLimitTitle":
     "GPU duty-cycle load limit (adjustable live mid-transcription to lower GPU load & heat)",
   "transcript.gpuLimitAria": "GPU load limit",

@@ -630,6 +630,31 @@ impl ModelRegistry {
                 hf_repo: None,
                 hf_revision: "main".into(),
             },
+            ModelInfo {
+                id: "campplus-zh-en".into(),
+                name: "CAM++ (说话人分离 / 声纹聚类)".into(),
+                engine: AsrEngineKind::SensevoiceSmall,
+                category: ModelCategory::Vad,
+                precision: "ONNX".into(),
+                is_vad: true,
+                gpu_support: "CPU 极轻".into(),
+                supported_languages: "全语种通用（中/英优化）".into(),
+                short_lang_hint: "说话人分离 · S1/S2".into(),
+                default_language_hint: None,
+                description: "阿里 3D-Speaker CAM++ 声纹嵌入模型（~27 MB），按需开启后对语音分片做在线聚类并自动标注 [S1] / [S2] 说话人标签，适合播客、访谈与多人对话精听。".into(),
+                size_label: "~27 MB".into(),
+                ram_hint: "< 120 MB".into(),
+                recommended_for: "播客 / 访谈 / 多人对话精听推荐".into(),
+                files: vec![ModelFileSpec {
+                    filename: "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx".into(),
+                    hf_repo: "k2-fsa/sherpa-onnx".into(),
+                    hf_path: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx".into(),
+                }],
+                entry_file: "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx".into(),
+                is_custom_model: false,
+                hf_repo: None,
+                hf_revision: "main".into(),
+            },
         ];
 
         let builtin_models: Vec<ModelInfo> = models

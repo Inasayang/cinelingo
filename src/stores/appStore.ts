@@ -27,6 +27,8 @@ const DENOISE_ENABLED_STORAGE_KEY = "cinelingo_denoise_enabled";
 const DENOISE_MODEL_STORAGE_KEY = "cinelingo_denoise_model_id";
 const VOCAL_SEP_ENABLED_STORAGE_KEY = "cinelingo_vocal_sep_enabled";
 const VOCAL_SEP_MODEL_STORAGE_KEY = "cinelingo_vocal_sep_model_id";
+const DIARIZATION_ENABLED_STORAGE_KEY = "cinelingo_diarization_enabled";
+const DIARIZATION_MODEL_STORAGE_KEY = "cinelingo_diarization_model_id";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -153,6 +155,27 @@ export function readInitialVocalSepModelId(): string {
   return "uvr-mdx-voc-ft";
 }
 
+export function readInitialDiarizationEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(DIARIZATION_ENABLED_STORAGE_KEY) === "true";
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return false;
+}
+
+export function readInitialDiarizationModelId(): string {
+  if (typeof window === "undefined") return "campplus-zh-en";
+  try {
+    const saved = window.localStorage.getItem(DIARIZATION_MODEL_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return "campplus-zh-en";
+}
+
 export function applyThemeToDom(theme: ThemeMode): void {
   if (typeof document !== "undefined") {
     const isDark = theme === "dark";
@@ -268,6 +291,8 @@ interface AppStoreState {
   denoiseModelId: string;
   vocalSepEnabled: boolean;
   vocalSepModelId: string;
+  diarizationEnabled: boolean;
+  diarizationModelId: string;
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -332,6 +357,8 @@ interface AppStoreState {
   setDenoiseModelId: (modelId: string) => void;
   setVocalSepEnabled: (enabled: boolean) => void;
   setVocalSepModelId: (modelId: string) => void;
+  setDiarizationEnabled: (enabled: boolean) => void;
+  setDiarizationModelId: (modelId: string) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -421,6 +448,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
   denoiseModelId: readInitialDenoiseModelId(),
   vocalSepEnabled: readInitialVocalSepEnabled(),
   vocalSepModelId: readInitialVocalSepModelId(),
+  diarizationEnabled: readInitialDiarizationEnabled(),
+  diarizationModelId: readInitialDiarizationModelId(),
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -632,6 +661,29 @@ export const useAppStore = create<AppStoreState>((set) => ({
       }
     }
     set({ vocalSepModelId });
+  },
+  setDiarizationEnabled: (diarizationEnabled) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          DIARIZATION_ENABLED_STORAGE_KEY,
+          diarizationEnabled ? "true" : "false"
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ diarizationEnabled });
+  },
+  setDiarizationModelId: (diarizationModelId) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(DIARIZATION_MODEL_STORAGE_KEY, diarizationModelId);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ diarizationModelId });
   },
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>

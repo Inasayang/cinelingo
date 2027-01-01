@@ -165,6 +165,11 @@ export const ja: Record<TranslationKey, string> = {
   "transcript.vocalSepEnable": "ボーカル分離を有効にする",
   "transcript.vocalSepModelLabel": "分離モデル",
   "transcript.vocalSepDownloadHint": "「モデル管理 → VAD・辞書」から選択したボーカル分離モデルをダウンロードしてください。",
+  "transcript.diarizationLabel": "話者分離",
+  "transcript.diarizationTitle": "オプションの話者分離（オンラインクラスタリングで [S1] / [S2] 付与）",
+  "transcript.diarizationEnable": "話者分離を有効にする",
+  "transcript.diarizationModelLabel": "話者モデル",
+  "transcript.diarizationDownloadHint": "「モデル管理 → VAD・辞書」から選択した話者モデルをダウンロードしてください。",
   "transcript.gpuLimitTitle":
     "GPU負荷上限（認識中もリアルタイム変更可能・チャンク間休止でGPU使用率と発熱を抑制）",
   "transcript.gpuLimitAria": "GPU 負荷上限",

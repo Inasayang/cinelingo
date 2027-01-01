@@ -1,4 +1,5 @@
 pub mod denoise;
+pub mod diarization;
 pub mod hallucination;
 pub mod overlap;
 pub mod parakeet_engine;
@@ -111,6 +112,10 @@ pub struct TranscribeRequest {
     pub vocal_sep_enabled: bool,
     #[serde(default)]
     pub vocal_sep_model_id: String,
+    #[serde(default)]
+    pub diarization_enabled: bool,
+    #[serde(default)]
+    pub diarization_model_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1060,6 +1065,26 @@ fn run_pipeline(
         None
     };
 
+    let diarization_model_path: Option<PathBuf> = if req.diarization_enabled {
+        let model_id = if req.diarization_model_id.trim().is_empty() {
+            "campplus-zh-en"
+        } else {
+            req.diarization_model_id.trim()
+        };
+        match registry.resolve_model_entry_path(model_id) {
+            Ok(p) if p.is_file() => Some(p),
+            _ => {
+                tracing::warn!(
+                    "Requested diarization model '{model_id}' is not downloaded; proceeding without speaker diarization"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut speaker_clusterer = diarization::OnlineSpeakerClusterer::default();
+
     // 6. Stream transcription segment by segment
     let total_chunks = speech_chunks.len();
     let mut stored_segments: Vec<StoredSegment> = Vec::new();
@@ -1154,6 +1179,14 @@ fn run_pipeline(
             post_sep_slice
         };
         let chunk_rms = hallucination::compute_rms(audio_slice);
+        let chunk_speaker_label: Option<String> = if let Some(ref spk_p) = diarization_model_path {
+            match diarization::extract_speaker_embedding(spk_p, audio_slice) {
+                Ok(emb) => Some(speaker_clusterer.assign(&emb)),
+                Err(_) => speaker_clusterer.last_label(),
+            }
+        } else {
+            None
+        };
         let chunk_start = Instant::now();
         let segs = engine.transcribe_chunk(
             audio_slice,
@@ -1181,7 +1214,10 @@ fn run_pipeline(
             } else {
                 seg
             };
-            let seg = postprocess::postprocess_segment(seg);
+            let mut seg = postprocess::postprocess_segment(seg);
+            if let Some(ref spk) = chunk_speaker_label {
+                seg.text = format!("[{spk}] {}", seg.text);
+            }
             prev_emitted_seg = Some(seg.clone());
             let segment_index = next_index;
             next_index += 1;
