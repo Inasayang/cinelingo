@@ -27,6 +27,7 @@ const ALL_BUILTIN_MODEL_IDS = [
   "whisper-large-v3-turbo-q8_0",
   "qwen3-asr-0.6b-int8",
   "cohere-transcribe-2.0-nano-int8",
+  "cohere-transcribe-2.0-nano-gguf",
   "whisper-large-v3-q5_0",
   "silero-vad",
   "vibrato-unidic",

@@ -110,6 +110,7 @@ const ENGINE_OVERRIDE_OPTIONS: { value: AsrEngineKind; label: string }[] = [
   { value: "parakeet-tdt", label: "Parakeet TDT ONNX" },
   { value: "qwen3-asr", label: "Qwen3-ASR ONNX" },
   { value: "cohere-transcribe", label: "Cohere Transcribe ONNX" },
+  { value: "llama-gguf", label: "GGUF (llama-server)" },
 ];
 
 const HF_EXAMPLE_REPOS = ["ggerganov/whisper.cpp", "TelegramMessenger/TinyASR"] as const;
@@ -420,6 +421,7 @@ const ModelManagerModalContent: React.FC<{ onClose: () => void }> = ({ onClose }
         m.engine === "parakeet-tdt" ||
         m.engine === "qwen3-asr" ||
         m.engine === "cohere-transcribe" ||
+        m.engine === "llama-gguf" ||
         m.engine === "tiny-asr");
     const disabledWhisper = m.engine === "whisper-rs" && !(overview?.whisper_compiled ?? false);
 
@@ -453,6 +455,11 @@ const ModelManagerModalContent: React.FC<{ onClose: () => void }> = ({ onClose }
                   label: "Cohere Transcribe",
                   cls: "bg-mint/20 text-charcoal dark:bg-mint/15 dark:text-mint",
                 }
+              : m.engine === "llama-gguf"
+                ? {
+                    label: "GGUF",
+                    cls: "bg-cream/80 text-charcoal dark:bg-honey/15 dark:text-honey",
+                  }
             : m.engine === "tiny-asr"
               ? {
                   label: "TinyASR Rust",

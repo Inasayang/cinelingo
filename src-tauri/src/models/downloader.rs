@@ -514,6 +514,12 @@ async fn download_model_files(
     if info.engine == AsrEngineKind::Qwen3Asr || info.engine == AsrEngineKind::CohereTranscribe {
         ensure_sherpa_runtime(app, &client, registry, model_id, cancel).await?;
     }
+    if info.engine == AsrEngineKind::LlamaGguf {
+        ensure_zip_runtime(app, &client, registry, model_id, cancel, "llama-runtime", "llama-server.exe", "b13880", "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-win-cpu-x64.zip").await?;
+    }
+    if info.engine == AsrEngineKind::WhisperRs && !cfg!(feature = "whisper") {
+        ensure_zip_runtime(app, &client, registry, model_id, cancel, "whisper-runtime", "whisper-server.exe", "b5907", "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-blas-bin-x64.zip").await?;
+    }
 
     if let Some(hf_repo) = info.hf_repo.as_deref() {
         let existing = registry.db().get_model_version(model_id).ok().flatten();
@@ -633,6 +639,12 @@ async fn upgrade_model_staged(
     if info.engine == AsrEngineKind::Qwen3Asr || info.engine == AsrEngineKind::CohereTranscribe {
         ensure_sherpa_runtime(app, &dl_client, registry, model_id, cancel).await?;
     }
+    if info.engine == AsrEngineKind::LlamaGguf {
+        ensure_zip_runtime(app, &dl_client, registry, model_id, cancel, "llama-runtime", "llama-server.exe", "b13880", "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-win-cpu-x64.zip").await?;
+    }
+    if info.engine == AsrEngineKind::WhisperRs && !cfg!(feature = "whisper") {
+        ensure_zip_runtime(app, &dl_client, registry, model_id, cancel, "whisper-runtime", "whisper-server.exe", "b5907", "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-blas-bin-x64.zip").await?;
+    }
 
     if asr.has_active_task() {
         return Err(anyhow!(
@@ -681,6 +693,80 @@ fn query_free_disk_bytes(_path: &Path) -> Option<u64> {
 }
 
 const SHERPA_RUNTIME_VERSION: &str = "v2.0.4";
+
+
+async fn ensure_zip_runtime(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    registry: &ModelRegistry,
+    model_id: &str,
+    cancel: &Arc<AtomicBool>,
+    folder_name: &str,
+    exe_name: &str,
+    version_tag: &str,
+    url: &str,
+) -> Result<()> {
+    let runtime_dir = registry
+        .sherpa_runtime_dir()
+        .parent()
+        .unwrap_or(registry.sherpa_runtime_dir())
+        .join(folder_name);
+    let version_ok = fs::read_to_string(runtime_dir.join(".version"))
+        .await
+        .map(|s| s.trim() == version_tag)
+        .unwrap_or(false);
+    if version_ok && crate::asr::gguf_engine::find_runtime_binary(&runtime_dir, exe_name.trim_end_matches(".exe")).is_some() {
+        return Ok(());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("已取消下载"));
+    }
+    fs::create_dir_all(&runtime_dir).await?;
+    let archive_path = runtime_dir.join("runtime.zip.part");
+    let resp = client.get(url).send().await.map_err(|e| anyhow!("下载运行库失败 ({url}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("下载运行库失败: HTTP {} ({url})", resp.status().as_u16()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut stream = resp.bytes_stream();
+    let mut file = fs::File::create(&archive_path).await?;
+    let mut downloaded: u64 = 0;
+    let started = Instant::now();
+    while let Some(chunk) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = fs::remove_file(&archive_path).await;
+            return Err(anyhow!("已取消下载"));
+        }
+        let bytes = chunk.map_err(|e| anyhow!("读取运行库数据失败: {e}"))?;
+        file.write_all(&bytes).await?;
+        downloaded += bytes.len() as u64;
+        let speed = downloaded as f64 / started.elapsed().as_secs_f64().max(0.05);
+        let progress = if total > 0 { (downloaded as f64 / total as f64).clamp(0.0, 0.99) } else { 0.5 };
+        let _ = app.emit("model:download-progress", ModelDownloadProgressEvent { model_id: model_id.to_string(), file_name: exe_name.to_string(), downloaded_bytes: downloaded, total_bytes: total, progress, speed_bps: speed, status: "downloading".into(), error: None });
+    }
+    file.flush().await?;
+    drop(file);
+    let archive_clone = archive_path.clone();
+    let dir_clone = runtime_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let mut cmd = std::process::Command::new("tar");
+        cmd.arg("-xf").arg(&archive_clone).arg("-C").arg(&dir_clone);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let status = cmd.status().map_err(|e| anyhow!("调用系统 tar 解压运行库失败: {e}"))?;
+        if !status.success() {
+            return Err(anyhow!("解压运行库失败 (tar exit={status})"));
+        }
+        Ok(())
+    }).await.map_err(|e| anyhow!("解压任务异常: {e}"))??;
+    let _ = fs::remove_file(&archive_path).await;
+    fs::write(runtime_dir.join(".version"), version_tag).await?;
+    Ok(())
+}
 
 async fn ensure_sherpa_runtime(
     app: &AppHandle,

@@ -4,6 +4,7 @@ export type AsrEngineKind =
   | "parakeet-tdt"
   | "qwen3-asr"
   | "cohere-transcribe"
+  | "llama-gguf"
   | "tiny-asr";
 export type ModelCategory = "small" | "medium" | "large" | "vad";
 

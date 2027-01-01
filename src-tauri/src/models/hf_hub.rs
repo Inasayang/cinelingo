@@ -948,6 +948,42 @@ pub fn detect_candidates_from_tree(
         lower == "models/silero_vad.onnx.gz" || lower == "silero_vad.onnx.gz"
     });
 
+    // 1.5. Paired GGUF audio models (main .gguf + mmproj-*.gguf) -> LlamaGguf (llama-server)
+    let mmproj_gguf = entries.iter().find(|e| {
+        let ln = file_basename(&e.path).to_ascii_lowercase();
+        ln.ends_with(".gguf") && ln.contains("mmproj") && e.size >= MIN_WHISPER_BIN_BYTES
+    });
+    if let Some(mmproj_entry) = mmproj_gguf {
+        let mmproj_fname = file_basename(&mmproj_entry.path).to_string();
+        for entry in entries {
+            let fname = file_basename(&entry.path);
+            let lower_name = fname.to_ascii_lowercase();
+            if !lower_name.ends_with(".gguf") || lower_name.contains("mmproj") || entry.size < MIN_WHISPER_BIN_BYTES { continue; }
+            let (mut main_spec, main_snap) = build_snapshot(entry, fname.to_string());
+            main_spec.hf_repo = repo_id.to_string();
+            let (mut mm_spec, mm_snap) = build_snapshot(mmproj_entry, mmproj_fname.clone());
+            mm_spec.hf_repo = repo_id.to_string();
+            let total = entry.size + mmproj_entry.size;
+            let stem = fname.strip_suffix(".gguf").unwrap_or(fname);
+            candidates.push(HfModelCandidate {
+                suggested_id: slugify_id_part(&format!("hf-{repo_id}-{stem}")),
+                suggested_name: format!("{fname} ({repo_id})"),
+                engine: AsrEngineKind::LlamaGguf,
+                precision: infer_precision(fname, &AsrEngineKind::LlamaGguf),
+                category: infer_category(total),
+                total_bytes: total,
+                size_label: format_size_label(total),
+                entry_file: "".into(),
+                files: vec![main_spec, mm_spec],
+                file_snapshots: vec![main_snap, mm_snap],
+                hf_repo: repo_id.to_string(),
+                hf_revision: revision.to_string(),
+                commit_sha: commit_sha.to_string(),
+                is_direct_match: target_subpath.is_some_and(|s| s == entry.path),
+            });
+        }
+    }
+
     // 2. Single-file engines: WhisperRs (.bin >= 1 MB) and TinyAsr (.tzf / .tzf.gz)
     for entry in entries {
         let lower_path = entry.path.to_ascii_lowercase();

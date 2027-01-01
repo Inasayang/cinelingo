@@ -634,6 +634,7 @@ fn engine_slug(engine: &AsrEngineKind) -> &'static str {
         AsrEngineKind::ParakeetTdt => "parakeet-tdt",
         AsrEngineKind::Qwen3Asr => "qwen3-asr",
         AsrEngineKind::CohereTranscribe => "cohere-transcribe",
+        AsrEngineKind::LlamaGguf => "llama-gguf",
         AsrEngineKind::TinyAsr => "tiny-asr",
     }
 }

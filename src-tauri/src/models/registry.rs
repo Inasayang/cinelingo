@@ -541,6 +541,30 @@ impl ModelRegistry {
                 hf_repo: Some("csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8".into()),
                 hf_revision: "main".into(),
             },
+            ModelInfo {
+                id: "cohere-transcribe-2.0-nano-gguf".into(),
+                name: "Cohere Transcribe 2.0 Nano (GGUF Q4_K_M)".into(),
+                engine: AsrEngineKind::LlamaGguf,
+                category: ModelCategory::Medium,
+                precision: "Q4_K_M".into(),
+                is_vad: false,
+                gpu_support: "GPU/CPU (llama-server)".into(),
+                supported_languages: "14 语种（中/英/日/韩/法/德/西/意/葡/荷/波/阿/希/越）".into(),
+                short_lang_hint: "14语种 · GGUF 轻量".into(),
+                default_language_hint: None,
+                description: "ggml-org 官方 GGUF 量化版（主模型 Q4_K_M ~52 MB + mmproj Q8_0 ~366 MB，合计仅 ~418 MB），通过本机 llama-server /v1/audio/transcriptions 接口推理（需在 llama-runtime/ 或 PATH 提供 llama-server.exe）。".into(),
+                size_label: "~418 MB".into(),
+                ram_hint: "~900 MB".into(),
+                recommended_for: "GGUF 生态 / 低体积多语种识别".into(),
+                files: vec![
+                    ModelFileSpec { filename: "cohere-transcribe-2.0-nano-Q4_K_M.gguf".into(), hf_repo: "ggml-org/cohere-transcribe-2.0-nano-GGUF".into(), hf_path: "cohere-transcribe-2.0-nano-Q4_K_M.gguf".into() },
+                    ModelFileSpec { filename: "mmproj-cohere-transcribe-2.0-nano-Q8_0.gguf".into(), hf_repo: "ggml-org/cohere-transcribe-2.0-nano-GGUF".into(), hf_path: "mmproj-cohere-transcribe-2.0-nano-Q8_0.gguf".into() },
+                ],
+                entry_file: "".into(),
+                is_custom_model: false,
+                hf_repo: Some("ggml-org/cohere-transcribe-2.0-nano-GGUF".into()),
+                hf_revision: "main".into(),
+            },
             // --- VAD 与词典组件 (VAD & Dictionaries) ---
             ModelInfo {
                 id: "silero-vad".into(),
@@ -950,7 +974,7 @@ impl ModelRegistry {
         match info.engine {
             AsrEngineKind::WhisperRs => {
                 if !path.is_file() {
-                    return Err(anyhow!("Whisper 模型请选择 .bin / .gguf 模型文件"));
+                    return Err(anyhow!("Whisper (whisper-rs) 仅支持 GGML .bin 文件；GGUF 语音模型请使用 LlamaGguf (llama-server) 引擎并配套 mmproj-*.gguf"));
                 }
             }
             AsrEngineKind::SensevoiceSmall if !info.is_vad => {
@@ -988,6 +1012,11 @@ impl ModelRegistry {
                 }
                 let key = format!("custom_model_path:{model_id}");
                 return self.db.set_setting(&key, &dir.to_string_lossy());
+            }
+            AsrEngineKind::LlamaGguf => {
+                crate::asr::gguf_engine::resolve_gguf_pair(path)?;
+                let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+                return self.db.set_setting(&format!("custom_model_path:{model_id}"), &dir.to_string_lossy());
             }
             AsrEngineKind::CohereTranscribe => {
                 let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
@@ -1478,6 +1507,7 @@ fn custom_record_to_model_info(rec: &CustomModelRecord) -> Result<ModelInfo> {
         }
         AsrEngineKind::SensevoiceSmall | AsrEngineKind::ParakeetTdt => "DirectML GPU",
         AsrEngineKind::Qwen3Asr | AsrEngineKind::CohereTranscribe => "CPU (sherpa-onnx)",
+        AsrEngineKind::LlamaGguf => "GPU/CPU (llama-server)",
         AsrEngineKind::TinyAsr => "CPU (SIMD 极速)",
     }
     .to_string();

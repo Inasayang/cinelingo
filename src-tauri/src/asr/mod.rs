@@ -1,6 +1,7 @@
 pub mod alignment;
 pub mod denoise;
 pub mod diarization;
+pub mod gguf_engine;
 pub mod hallucination;
 pub mod overlap;
 pub mod parakeet_engine;
@@ -12,6 +13,7 @@ pub mod tinyasr_engine;
 pub mod vad;
 pub mod vocal_sep;
 pub mod whisper_engine;
+pub mod whisper_server_engine;
 
 use crate::{
     db::{Database, StoredSegment},
@@ -52,6 +54,7 @@ pub enum AsrEngineKind {
     ParakeetTdt,
     Qwen3Asr,
     CohereTranscribe,
+    LlamaGguf,
     TinyAsr,
 }
 
@@ -1008,12 +1011,27 @@ fn run_pipeline(
                 registry.sherpa_runtime_dir(),
                 desired_cohere_language.as_deref().unwrap_or("en"),
             )?),
+            AsrEngineKind::LlamaGguf => {
+                let llama_dir = registry.sherpa_runtime_dir().parent().unwrap_or(registry.sherpa_runtime_dir()).join("llama-runtime");
+                Box::new(gguf_engine::LlamaGgufEngine::load(&model_path, req.use_gpu, &llama_dir)?)
+            }
             AsrEngineKind::TinyAsr => Box::new(tinyasr_engine::TinyAsrEngine::load(
                 &model_path,
                 silero_path.as_deref(),
             )?),
             AsrEngineKind::WhisperRs => {
-                Box::new(whisper_engine::WhisperEngine::load(&model_path, req.use_gpu)?)
+                if cfg!(feature = "whisper") {
+                    Box::new(whisper_engine::WhisperEngine::load(&model_path, req.use_gpu)?)
+                } else {
+                    let wdir = registry.sherpa_runtime_dir().parent().unwrap_or(registry.sherpa_runtime_dir()).join("whisper-runtime");
+                    let init_opts = whisper_engine::WhisperDecodeOptions {
+                        use_beam_search: req.whisper_beam_search,
+                        beam_size: 5,
+                        temperature_fallback: true,
+                        initial_prompt: normalized_hotwords.clone(),
+                    };
+                    Box::new(whisper_server_engine::WhisperServerEngine::load(&model_path, req.use_gpu, &wdir, init_opts)?)
+                }
             }
         };
         *engine_guard = Some(CachedEngine {

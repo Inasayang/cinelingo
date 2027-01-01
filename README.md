@@ -29,7 +29,8 @@ Interactive study transcripts with click-to-seek, single-sentence looping, shado
   - **TinyASR (`tinyasr`, CPU SIMD)**: Ultra-light INT4 packs for **English+ (~33 MB)**, **Chinese (~37 MB)**, and **Japanese (~39 MB)**
   - **SenseVoice-Small (INT8, DirectML GPU)** · **Parakeet TDT 0.6B v3 (DirectML GPU)**
   - **Whisper (`whisper-rs`, CUDA / Vulkan / CPU)** incl. Small, Large-v3-Turbo, Kotoba-Whisper v2.0 (Japanese), Large-v3 — with optional **Beam Search (`beam=5`)** and automatic temperature fallback
-  - **Qwen3-ASR-0.6B (INT8)** via isolated `sherpa-onnx` dynamic runtime
+  - **Qwen3-ASR-0.6B (INT8)** & **Cohere Transcribe 2.0 Nano (INT8, ~911 MB)** via isolated `sherpa-onnx` dynamic runtime
+  - **GGUF Audio Models (`llama-server`)**: incl. **Cohere Transcribe 2.0 Nano (Q4_K_M + mmproj, ~418 MB)** with auto-downloaded `llama-runtime/` and paired HuggingFace GGUF repo detection; see [ISOLATED_RUNTIMES.md](ISOLATED_RUNTIMES.md)
   - **Hotwords / Contextual Biasing** (`initial_prompt` for Whisper, native `hotwords` for Qwen3-ASR), **Overlap Chunking** (`0.75s` seam deduplication), **Hallucination Filter + Repetition-Loop Detector**, **Punctuation / Truecasing / Simple ITN**, and **Acoustic Boundary Alignment** across all engines
 - **Optional Speech Enhancement, Separation & Post-Correction (On-Demand Downloads)**:
   - **Vocal Separation (`UVR-MDX-NET-Voc_FT`, ~64 MB)**: DirectML GPU / CPU fallback to strip heavy BGM on movies, anime, and variety shows
@@ -39,7 +40,7 @@ Interactive study transcripts with click-to-seek, single-sentence looping, shado
   - **WER / CER Evaluation CLI**: Run `bun run scripts/eval-asr.ts <ref> <hyp>` or `--manifest <cases.json>` to benchmark ASR accuracy
 - **Japanese Furigana (振り仮名)**: Powered by pure-Rust **Vibrato** with on-demand **UniDic (~24 MB)** & **IPADIC (~7.7 MB)** dictionaries in Model Manager; automatic okurigana stripping, smart Chinese exclusion, synced `<ruby>` display in both the transcript list and video subtitle overlay, while preserving word-level highlighting & click-to-seek.
 - **Interactive Intensive-Listening Workbench**: Virtualized auto-scrolling transcript list, collapsible 2-step ASR bar, chunk-level Pause/Resume & live GPU duty-cycle throttling (`100%/75%/50%/25%`), per-`(model, language)` cached transcript switching & deletion, inline editing/notes, bookmarks, and `.srt` / `.vtt` / `.txt` / `.md` export.
-- **Unified Settings & Compact Custom UI**: Frameless `36px` custom Liquid Glass titlebar (replacing the native Windows titlebar), Dark/Light themes, `zh` / `en` / `ja` interface languages, searchable Win32 system font picker with live preview, customizable Models & `audio-cache` paths with safe cross-drive migration, and spring animations.
+- **Unified Settings & Compact Custom UI**: Frameless `36px` custom Liquid Glass titlebar (replacing the native Windows titlebar), **Minimize to System Tray**, **pill Toast notifications** for completed/failed tasks, **independent font size sliders** for video overlay and transcript list, Dark/Light themes, `zh` / `en` / `ja` interface languages, searchable Win32 system font picker with live preview, customizable Models & `audio-cache` paths with safe cross-drive migration, and spring animations.
 
 ---
 
@@ -97,7 +98,9 @@ All user data, caches, and default models are stored locally under `%APPDATA%\co
 ├── cinelingo.db        # SQLite database (settings, playback history, cached transcripts, bookmarks/notes, audio cache index)
 ├── audio-cache\        # Decoded 16 kHz mono PCM16 WAV caches (customizable & migratable in Settings)
 ├── models\             # Default models & dictionaries directory (customizable & migratable in Settings / Model Manager)
-└── sherpa-runtime\     # Isolated runtime library directory for Qwen3-ASR
+├── sherpa-runtime\     # Isolated runtime library directory for Qwen3-ASR & Cohere ONNX
+├── llama-runtime\      # Auto-downloaded llama-server runtime for GGUF audio models
+└── whisper-runtime\    # Optional isolated whisper-server runtime (when built without whisper feature)
 ```
 
 ---

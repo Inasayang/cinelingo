@@ -130,6 +130,12 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
         "High-precision 8-bit quantized large-v3-turbo build preserving near-lossless accuracy, connected speech nuance, and word-level timing.",
       recommended_for: "Complex sentences & flagship all-around listening",
     },
+    "cohere-transcribe-2.0-nano-gguf": {
+      supported_languages: "14 languages (ZH/EN/JA/KO/FR/DE/ES/IT/PT/NL/PL/AR/EL/VI)",
+      short_lang_hint: "14 langs · GGUF Compact",
+      description: "Official ggml-org GGUF quantized pair (Q4_K_M ~52 MB + mmproj Q8_0 ~366 MB, ~418 MB total). Runs via local llama-server /v1/audio/transcriptions (place llama-server.exe in llama-runtime/ or PATH).",
+      recommended_for: "GGUF ecosystem · Compact multilingual transcription",
+    },
     "cohere-transcribe-2.0-nano-int8": {
       supported_languages: "14 languages (ZH/EN/JA/KO/FR/DE/ES/IT/PT/NL/PL/AR/EL/VI)",
       short_lang_hint: "14 langs · High accuracy",
@@ -259,6 +265,12 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
       description:
         "large-v3-turbo の 8-bit 高精度量子化版。ほぼ無劣化の認識品質でリンキングや弱形、単語タイムスタンプを忠実に再現。",
       recommended_for: "長文・難文の精聴 · 総合主力フラッグシップ",
+    },
+    "cohere-transcribe-2.0-nano-gguf": {
+      supported_languages: "14 言語（中/英/日/韓/仏/独/西/伊/葡/蘭/波/亜/希/越）",
+      short_lang_hint: "14言語 · GGUF 軽量",
+      description: "ggml-org 公式 GGUF 量子化ペア（Q4_K_M 約 52 MB + mmproj Q8_0 約 366 MB、合計約 418 MB）。ローカルの llama-server /v1/audio/transcriptions で推論します（llama-runtime/ または PATH に llama-server.exe が必要）。",
+      recommended_for: "GGUF エコシステム・省容量多言語認識",
     },
     "cohere-transcribe-2.0-nano-int8": {
       supported_languages: "14 言語（中/英/日/韓/仏/独/西/伊/葡/蘭/波/亜/希/越）",
