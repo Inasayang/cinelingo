@@ -1,3 +1,4 @@
+pub mod hallucination;
 pub mod parakeet_engine;
 pub mod qwen3_engine;
 pub mod sensevoice;
@@ -1013,6 +1014,7 @@ fn run_pipeline(
     let total_chunks = speech_chunks.len();
     let mut stored_segments: Vec<StoredSegment> = Vec::new();
     let mut next_index = 0usize;
+    let mut hallucination_filter = hallucination::HallucinationFilter::new();
 
     for (chunk_idx, chunk) in speech_chunks.iter().enumerate() {
         let device_label = engine.device_label().to_string();
@@ -1067,6 +1069,7 @@ fn run_pipeline(
         }
 
         let audio_slice = &samples_16k[chunk.start_sample..chunk.end_sample];
+        let chunk_rms = hallucination::compute_rms(audio_slice);
         let chunk_start = Instant::now();
         let segs = engine.transcribe_chunk(
             audio_slice,
@@ -1077,6 +1080,9 @@ fn run_pipeline(
         let infer_elapsed = chunk_start.elapsed();
 
         for seg in segs {
+            let Some(seg) = hallucination_filter.filter_segment(seg, chunk_rms) else {
+                continue;
+            };
             let segment_index = next_index;
             next_index += 1;
 
