@@ -580,6 +580,31 @@ impl ModelRegistry {
                 hf_repo: None,
                 hf_revision: "main".into(),
             },
+            ModelInfo {
+                id: "gtcrn-simple".into(),
+                name: "GTCRN Simple (语音降噪增强)".into(),
+                engine: AsrEngineKind::SensevoiceSmall,
+                category: ModelCategory::Vad,
+                precision: "ONNX".into(),
+                is_vad: true,
+                gpu_support: "CPU 极轻".into(),
+                supported_languages: "全语种通用（与语言无关）".into(),
+                short_lang_hint: "语音降噪 · 超轻".into(),
+                default_language_hint: None,
+                description: "仅 0.5 MB 的超轻量 16 kHz 流式神经降噪模型（来自 sherpa-onnx 官方发布），可按需开启以抑制底噪、风噪与环境杂音，无需重新解码视频。".into(),
+                size_label: "~0.5 MB".into(),
+                ram_hint: "< 40 MB".into(),
+                recommended_for: "嘈杂素材/底噪重/播客外录推荐".into(),
+                files: vec![ModelFileSpec {
+                    filename: "gtcrn_simple.onnx".into(),
+                    hf_repo: "k2-fsa/sherpa-onnx".into(),
+                    hf_path: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx".into(),
+                }],
+                entry_file: "gtcrn_simple.onnx".into(),
+                is_custom_model: false,
+                hf_repo: None,
+                hf_revision: "main".into(),
+            },
         ];
 
         let builtin_models: Vec<ModelInfo> = models

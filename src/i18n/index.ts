@@ -166,6 +166,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
         "Compact MeCab IPADIC dictionary for the pure-Rust Vibrato morphological analyzer, offering fast startup and low disk/RAM usage for Japanese kanji furigana.",
       recommended_for: "Lightweight option · Low disk & memory usage",
     },
+    "gtcrn-simple": {
+      supported_languages: "All languages (language-agnostic)",
+      short_lang_hint: "Speech Denoise · Ultra-light",
+      description:
+        "Ultra-light ~0.5 MB 16 kHz streaming neural speech denoiser (from sherpa-onnx official releases). Toggle on per transcription to suppress background hiss, wind, and ambient noise without re-decoding.",
+      recommended_for: "Noisy recordings / podcasts / heavy background hum",
+    },
   },
   ja: {
     "tinyasr-en-int4": {
@@ -267,6 +274,13 @@ const MODEL_META_OVERRIDES: Record<Exclude<UiLocale, "zh">, Record<string, Local
       description:
         "純 Rust 形態素解析器 Vibrato 向けの軽量 MeCab IPADIC 辞書。高速起動・省容量で日本語漢字のふりがな表示に対応します。",
       recommended_for: "軽量版 · 省容量・低メモリ環境向け",
+    },
+    "gtcrn-simple": {
+      supported_languages: "全言語対応（言語非依存）",
+      short_lang_hint: "音声ノイズ除去 · 超軽量",
+      description:
+        "約 0.5 MB の超軽量 16 kHz ストリーミングニューラルノイズ除去モデル（sherpa-onnx 公式リリース）。再デコード不要で、必要に応じて環境音・風切り音・背景ノイズを抑制できます。",
+      recommended_for: "ノイズの多い録音・ポッドキャスト・屋外収録向け",
     },
   },
 };

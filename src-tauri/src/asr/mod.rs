@@ -1,3 +1,4 @@
+pub mod denoise;
 pub mod hallucination;
 pub mod overlap;
 pub mod parakeet_engine;
@@ -100,6 +101,10 @@ pub struct TranscribeRequest {
     pub whisper_beam_search: bool,
     #[serde(default)]
     pub hotwords: String,
+    #[serde(default)]
+    pub denoise_enabled: bool,
+    #[serde(default)]
+    pub denoise_model_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1011,6 +1016,25 @@ fn run_pipeline(
         req.language.as_str()
     };
 
+    let denoise_model_path: Option<PathBuf> = if req.denoise_enabled {
+        let model_id = if req.denoise_model_id.trim().is_empty() {
+            "gtcrn-simple"
+        } else {
+            req.denoise_model_id.trim()
+        };
+        match registry.resolve_model_entry_path(model_id) {
+            Ok(p) if p.is_file() => Some(p),
+            _ => {
+                tracing::warn!(
+                    "Requested denoise model '{model_id}' is not downloaded; proceeding without neural denoising"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     // 6. Stream transcription segment by segment
     let total_chunks = speech_chunks.len();
     let mut stored_segments: Vec<StoredSegment> = Vec::new();
@@ -1071,7 +1095,22 @@ fn run_pipeline(
             return Err(anyhow!("识别已取消"));
         }
 
-        let audio_slice = &samples_16k[chunk.start_sample..chunk.end_sample];
+        let raw_audio_slice = &samples_16k[chunk.start_sample..chunk.end_sample];
+        let denoised_buf;
+        let audio_slice: &[f32] = if let Some(ref model_p) = denoise_model_path {
+            match denoise::enhance_speech_16k(model_p, raw_audio_slice) {
+                Ok(enhanced) => {
+                    denoised_buf = enhanced;
+                    &denoised_buf
+                }
+                Err(err) => {
+                    tracing::warn!("GTCRN denoise failed on chunk {chunk_idx} ({err}), using raw audio");
+                    raw_audio_slice
+                }
+            }
+        } else {
+            raw_audio_slice
+        };
         let chunk_rms = hallucination::compute_rms(audio_slice);
         let chunk_start = Instant::now();
         let segs = engine.transcribe_chunk(

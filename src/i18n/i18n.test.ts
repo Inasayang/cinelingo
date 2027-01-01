@@ -30,6 +30,7 @@ const ALL_BUILTIN_MODEL_IDS = [
   "silero-vad",
   "vibrato-unidic",
   "vibrato-ipadic",
+  "gtcrn-simple",
 ] as const;
 
 describe("i18n locale dictionaries", () => {

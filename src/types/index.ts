@@ -252,6 +252,8 @@ export interface TranscribeRequest {
   gpu_load_limit_percent?: number;
   whisper_beam_search?: boolean;
   hotwords?: string;
+  denoise_enabled?: boolean;
+  denoise_model_id?: string;
 }
 
 export interface AsrStatusEvent {

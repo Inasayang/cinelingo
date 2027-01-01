@@ -23,6 +23,8 @@ const FONT_STORAGE_KEY = "cinelingo_font_family";
 const FURIGANA_STORAGE_KEY = "cinelingo_show_furigana";
 const WHISPER_BEAM_STORAGE_KEY = "cinelingo_whisper_beam_search";
 const HOTWORDS_STORAGE_KEY = "cinelingo_asr_hotwords";
+const DENOISE_ENABLED_STORAGE_KEY = "cinelingo_denoise_enabled";
+const DENOISE_MODEL_STORAGE_KEY = "cinelingo_denoise_model_id";
 const DEFAULT_FONT_STACK =
   '"Inter", "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif';
 
@@ -105,6 +107,27 @@ export function readInitialHotwords(): string {
     // Ignore storage access errors in restricted environments
   }
   return "";
+}
+
+export function readInitialDenoiseEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(DENOISE_ENABLED_STORAGE_KEY) === "true";
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return false;
+}
+
+export function readInitialDenoiseModelId(): string {
+  if (typeof window === "undefined") return "gtcrn-simple";
+  try {
+    const saved = window.localStorage.getItem(DENOISE_MODEL_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return "gtcrn-simple";
 }
 
 export function applyThemeToDom(theme: ThemeMode): void {
@@ -218,6 +241,8 @@ interface AppStoreState {
   useGpu: boolean;
   whisperBeamSearch: boolean;
   hotwords: string;
+  denoiseEnabled: boolean;
+  denoiseModelId: string;
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -278,6 +303,8 @@ interface AppStoreState {
   setUseGpu: (useGpu: boolean) => void;
   setWhisperBeamSearch: (enabled: boolean) => void;
   setHotwords: (hotwords: string) => void;
+  setDenoiseEnabled: (enabled: boolean) => void;
+  setDenoiseModelId: (modelId: string) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -363,6 +390,8 @@ export const useAppStore = create<AppStoreState>((set) => ({
   useGpu: true,
   whisperBeamSearch: readInitialWhisperBeamSearch(),
   hotwords: readInitialHotwords(),
+  denoiseEnabled: readInitialDenoiseEnabled(),
+  denoiseModelId: readInitialDenoiseModelId(),
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -528,6 +557,29 @@ export const useAppStore = create<AppStoreState>((set) => ({
       }
     }
     set({ hotwords });
+  },
+  setDenoiseEnabled: (denoiseEnabled) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          DENOISE_ENABLED_STORAGE_KEY,
+          denoiseEnabled ? "true" : "false"
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ denoiseEnabled });
+  },
+  setDenoiseModelId: (denoiseModelId) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(DENOISE_MODEL_STORAGE_KEY, denoiseModelId);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    set({ denoiseModelId });
   },
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>

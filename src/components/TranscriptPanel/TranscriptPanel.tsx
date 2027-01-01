@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
+  AudioWaveform,
   Bookmark,
   Check,
   ChevronDown,
@@ -81,6 +82,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const useGpu = useAppStore((s) => s.useGpu);
   const whisperBeamSearch = useAppStore((s) => s.whisperBeamSearch);
   const hotwords = useAppStore((s) => s.hotwords);
+  const denoiseEnabled = useAppStore((s) => s.denoiseEnabled);
+  const denoiseModelId = useAppStore((s) => s.denoiseModelId);
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
   const activeTaskId = useAppStore((s) => s.activeTaskId);
   const asrStage = useAppStore((s) => s.asrStage);
@@ -113,6 +116,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const setUseGpu = useAppStore((s) => s.setUseGpu);
   const setWhisperBeamSearch = useAppStore((s) => s.setWhisperBeamSearch);
   const setHotwords = useAppStore((s) => s.setHotwords);
+  const setDenoiseEnabled = useAppStore((s) => s.setDenoiseEnabled);
+  const setDenoiseModelId = useAppStore((s) => s.setDenoiseModelId);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const patchSegment = useAppStore((s) => s.patchSegment);
   const setCachedTranscripts = useAppStore((s) => s.setCachedTranscripts);
@@ -141,6 +146,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [hotwordsOpen, setHotwordsOpen] = useState(false);
+  const [denoiseOpen, setDenoiseOpen] = useState(false);
   const [selectedEmbeddedPrimary, setSelectedEmbeddedPrimary] = useState<number>(0);
   const [selectedEmbeddedSecondary, setSelectedEmbeddedSecondary] = useState<number>(-1);
   const [extractingEmbedded, setExtractingEmbedded] = useState(false);
@@ -711,6 +717,8 @@ export const TranscriptPanel: React.FC = React.memo(() => {
         gpu_load_limit_percent: gpuLoadLimitPercent,
         whisper_beam_search: whisperBeamSearch,
         hotwords,
+        denoise_enabled: denoiseEnabled,
+        denoise_model_id: denoiseModelId,
       });
       beginAsrTask(taskId);
     } catch (err) {
@@ -1254,6 +1262,102 @@ export const TranscriptPanel: React.FC = React.memo(() => {
               </AnimatedDropdown>
             </div>
           )}
+
+          {/* Optional Neural Speech Denoising / Enhancement toggle + model picker */}
+          {(() => {
+            const denoiseModels = (modelsOverview?.models ?? []).filter((m) =>
+              m.id.startsWith("gtcrn-")
+            );
+            const activeDenoiseModel =
+              denoiseModels.find((m) => m.id === denoiseModelId) ?? denoiseModels[0];
+            const denoiseReady = activeDenoiseModel?.downloaded ?? false;
+            const denoiseOptions: AnimatedSelectOption<string>[] = denoiseModels.map((m) => ({
+              value: m.id,
+              label: m.name,
+              meta: m.downloaded ? t("transcript.denoiseReady") : t("transcript.denoiseMissing"),
+            }));
+
+            return (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => setDenoiseOpen((v) => !v)}
+                  title={t("transcript.denoiseTitle")}
+                  aria-expanded={denoiseOpen}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 disabled:opacity-50 ${
+                    denoiseEnabled && denoiseReady
+                      ? "border-mint/70 bg-mint/15 text-charcoal hover:bg-mint/25 dark:border-mint/45 dark:bg-mint/15 dark:text-mint dark:hover:bg-mint/25"
+                      : denoiseEnabled && !denoiseReady
+                        ? "border-honey bg-cream/60 text-charcoal hover:bg-cream dark:border-honey/50 dark:bg-honey/15 dark:text-honey"
+                        : "border-charcoal/20 bg-white text-muted hover:text-black dark:border-muted/40 dark:bg-charcoal/60 dark:text-white/65 dark:hover:text-white"
+                  }`}
+                >
+                  <AudioWaveform className="h-3.5 w-3.5" />
+                  <span>{t("transcript.denoiseLabel")}</span>
+                </button>
+                <AnimatedDropdown
+                  open={denoiseOpen}
+                  onClose={() => setDenoiseOpen(false)}
+                  className="w-72 p-2.5"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-charcoal dark:text-white">
+                      {t("transcript.denoiseEnable")}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={denoiseEnabled}
+                      onClick={() => setDenoiseEnabled(!denoiseEnabled)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                        denoiseEnabled
+                          ? "border-mint bg-mint"
+                          : "border-charcoal/20 bg-charcoal/15 dark:border-muted/40 dark:bg-charcoal"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                          denoiseEnabled ? "translate-x-4" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {denoiseOptions.length > 0 && (
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-medium text-muted dark:text-white/60">
+                        {t("transcript.denoiseModelLabel")}
+                      </span>
+                      <AnimatedSelect
+                        value={activeDenoiseModel?.id ?? denoiseModelId}
+                        onChange={(val) => setDenoiseModelId(val)}
+                        options={denoiseOptions}
+                        className="w-full"
+                        menuMinWidth={250}
+                      />
+                    </div>
+                  )}
+
+                  {activeDenoiseModel && !denoiseReady && (
+                    <div className="mt-2 rounded-lg border border-honey/60 bg-cream/60 p-2 text-[10px] leading-relaxed text-charcoal dark:border-honey/40 dark:bg-honey/15 dark:text-honey">
+                      <p>{t("transcript.denoiseDownloadHint")}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDenoiseOpen(false);
+                          setShowModelModal(true);
+                        }}
+                        className="mt-1.5 inline-flex items-center rounded-md bg-honey px-2 py-1 text-[10px] font-semibold text-black transition hover:bg-cream"
+                      >
+                        {t("transcript.denoiseOpenModels")}
+                      </button>
+                    </div>
+                  )}
+                </AnimatedDropdown>
+              </div>
+            );
+          })()}
 
           {/* Dynamic GPU Load Limit selector (adjustable live mid-transcription) */}
           {useGpu && (
