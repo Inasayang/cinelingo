@@ -17,6 +17,10 @@ export const en: Record<TranslationKey, string> = {
   "app.themeToLight": "Switch to Light Mode",
   "app.themeToDark": "Switch to Dark Mode",
   "app.languageSwitcherTitle": "Switch UI Language",
+  "window.minimize": "Minimize",
+  "window.maximize": "Maximize",
+  "window.restore": "Restore",
+  "window.close": "Close",
 
   // Keyboard shortcuts modal
   "shortcuts.title": "Listening Shortcuts",

@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   AudioLines,
+  Copy,
   Cpu,
   FolderOpen,
   History,
   Keyboard,
+  Minus,
   Settings,
+  Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { ShortcutsModal } from "./components/LearningTools/ShortcutsModal";
 import { ModelManagerModal } from "./components/ModelManager/ModelManagerModal";
@@ -65,6 +70,7 @@ export const App: React.FC = () => {
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const leftPaneRef = useRef<HTMLElement | null>(null);
   const rightPaneRef = useRef<HTMLElement | null>(null);
@@ -187,6 +193,42 @@ export const App: React.FC = () => {
     },
     [setRecentVideos]
   );
+
+  // Sync maximized state for custom titlebar restore/maximize icon
+  useEffect(() => {
+    let active = true;
+    const appWindow = getCurrentWindow();
+    const syncMaximized = () => {
+      void appWindow
+        .isMaximized()
+        .then((max) => {
+          if (active) setIsMaximized(max);
+        })
+        .catch(() => {});
+    };
+    syncMaximized();
+    const unlistenResize = appWindow.onResized(syncMaximized).catch(() => () => {});
+    return () => {
+      active = false;
+      void unlistenResize.then((fn) => fn());
+    };
+  }, []);
+
+  const handleMinimizeWindow = useCallback(() => {
+    void getCurrentWindow().minimize().catch(() => {});
+  }, []);
+
+  const handleToggleMaximizeWindow = useCallback(() => {
+    void getCurrentWindow()
+      .toggleMaximize()
+      .then(() => getCurrentWindow().isMaximized())
+      .then((max) => setIsMaximized(max))
+      .catch(() => {});
+  }, []);
+
+  const handleCloseWindow = useCallback(() => {
+    void getCurrentWindow().close().catch(() => {});
+  }, []);
 
   // Initial load + Tauri event subscriptions (with rAF batching for high-frequency streams)
   useEffect(() => {
@@ -372,30 +414,36 @@ export const App: React.FC = () => {
     <div className="relative flex h-screen flex-col overflow-hidden bg-white text-charcoal dark:bg-black dark:text-white">
       <LiquidGlassDefs />
 
-      {/* Top Liquid Glass Header */}
-      <header className="liquid-glass-header relative z-30 flex h-12 shrink-0 items-center justify-between border-b border-charcoal/12 px-4 dark:border-muted/30">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex items-center gap-2">
+      {/* Compact Custom Liquid Glass Titlebar */}
+      <header
+        data-tauri-drag-region
+        className="liquid-glass-header relative z-30 flex h-9 shrink-0 select-none items-center justify-between border-b border-charcoal/12 pl-3 pr-0 dark:border-muted/30"
+      >
+        <div
+          data-tauri-drag-region="deep"
+          className="flex min-w-0 flex-1 items-center gap-2 pr-3"
+        >
+          <div className="flex shrink-0 items-center gap-1.5">
             <motion.div
               whileHover={{ scale: 1.06, rotate: -3 }}
               whileTap={{ scale: 0.95 }}
-              className="flex h-7 w-7 items-center justify-center rounded-lg bg-mint text-black shadow-xs shadow-mint/30"
+              className="flex h-5 w-5 items-center justify-center rounded-md bg-mint text-black shadow-xs shadow-mint/30"
             >
-              <AudioLines className="h-4 w-4" />
+              <AudioLines className="h-3 w-3" />
             </motion.div>
-            <span className="text-sm font-semibold tracking-tight text-black dark:text-white">
+            <span className="text-xs font-semibold tracking-tight text-black dark:text-white">
               {t("app.title")}
             </span>
           </div>
 
           {media && (
             <>
-              <span className="text-muted/50 dark:text-muted">/</span>
+              <span className="text-[11px] text-muted/50 dark:text-muted">/</span>
               <motion.span
                 key={media.file_hash}
                 initial={{ opacity: 0, x: -4 }}
                 animate={{ opacity: 1, x: 0 }}
-                className="max-w-md truncate text-xs font-medium text-muted dark:text-white/70"
+                className="max-w-xs truncate text-[11px] font-medium text-muted md:max-w-md dark:text-white/70"
                 title={media.file_path}
               >
                 {media.file_name}
@@ -404,132 +452,177 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            onClick={() => void handleOpenFileDialog()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-charcoal/15 bg-white px-3 py-1.5 text-xs font-medium text-charcoal shadow-2xs transition hover:border-mint hover:bg-mint/10 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:hover:border-mint/70 dark:hover:bg-charcoal/80"
+        <div className="flex shrink-0 items-center">
+          <div
+            data-tauri-drag-region="false"
+            className="flex items-center gap-1.5 pr-2"
           >
-            <FolderOpen className="h-3.5 w-3.5 text-mint" />
-            {t("app.openVideo")}
-          </motion.button>
-
-          {/* Recent Videos Dropdown */}
-          <div className="relative">
             <motion.button
               whileTap={{ scale: 0.97 }}
-              onClick={() => setRecentOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                recentOpen
-                  ? "border-mint bg-mint/15 text-black dark:border-mint dark:bg-mint/15 dark:text-mint"
-                  : "border-charcoal/15 bg-white text-muted hover:border-charcoal/30 hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/75 dark:hover:border-muted/60 dark:hover:text-white"
+              onClick={() => void handleOpenFileDialog()}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-charcoal/15 bg-white px-2 text-[11px] font-medium text-charcoal shadow-2xs transition hover:border-mint hover:bg-mint/10 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:hover:border-mint/70 dark:hover:bg-charcoal/80"
+            >
+              <FolderOpen className="h-3 w-3 text-mint" />
+              {t("app.openVideo")}
+            </motion.button>
+
+            {/* Recent Videos Dropdown */}
+            <div className="relative">
+              <motion.button
+                whileTap={{ scale: 0.97 }}
+                onClick={() => setRecentOpen((v) => !v)}
+                className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] transition ${
+                  recentOpen
+                    ? "border-mint bg-mint/15 text-black dark:border-mint dark:bg-mint/15 dark:text-mint"
+                    : "border-charcoal/15 bg-white text-muted hover:border-charcoal/30 hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/75 dark:hover:border-muted/60 dark:hover:text-white"
+                }`}
+              >
+                <History className="h-3 w-3" />
+                {t("app.recentStudy")}
+              </motion.button>
+              <AnimatedDropdown
+                open={recentOpen}
+                onClose={() => setRecentOpen(false)}
+                className="w-80"
+              >
+                {recentVideos.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-xs text-muted dark:text-white/55">
+                    {t("app.noRecentVideos")}
+                  </div>
+                ) : (
+                  <div className="max-h-72 space-y-1 overflow-y-auto">
+                    {recentVideos.map((v) => {
+                      const ext = extractFileExtension(v.file_name);
+                      const isMkvOrWarn = ext === "MKV" || ext === "AVI" || ext === "FLV";
+                      return (
+                        <div
+                          key={v.file_hash}
+                          className="group flex items-center gap-1 rounded-lg transition hover:bg-mint/15 dark:hover:bg-white/8"
+                        >
+                          <button
+                            onClick={() => void openVideoPath(v.file_path)}
+                            title={v.file_path}
+                            className="flex min-w-0 flex-1 flex-col px-3 py-2 text-left"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="min-w-0 flex-1 truncate text-xs font-medium text-charcoal dark:text-white">
+                                {v.file_name}
+                              </span>
+                              {ext && (
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                    isMkvOrWarn
+                                      ? "bg-cream/90 text-charcoal ring-1 ring-honey/70 dark:bg-honey/15 dark:text-honey dark:ring-honey/40"
+                                      : "bg-charcoal/[0.07] text-muted dark:bg-charcoal dark:text-white/70"
+                                  }`}
+                                >
+                                  {ext}
+                                </span>
+                              )}
+                            </div>
+                            <span className="mt-0.5 text-[11px] text-muted dark:text-white/55">
+                              {t("app.progress", { time: formatTime(v.last_position_sec) })}
+                              {v.cached_models.length > 0 ? ` · ${t("app.cachedSubtitles")}` : ""}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => void handleDeleteRecentVideo(e, v.file_hash)}
+                            title={t("app.deleteRecentVideo")}
+                            aria-label={t("app.deleteRecentVideo")}
+                            className="mr-2 shrink-0 rounded-md p-1.5 text-muted opacity-0 transition hover:bg-crimson/15 hover:text-crimson group-hover:opacity-100 focus:opacity-100 dark:text-white/50 dark:hover:bg-crimson/20 dark:hover:text-softred"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </AnimatedDropdown>
+            </div>
+
+            <motion.button
+              whileTap={{ scale: 0.97 }}
+              onClick={() => setShowModelModal(true)}
+              className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition ${
+                downloadedAsrCount > 0
+                  ? "border-charcoal/15 bg-white text-charcoal hover:border-charcoal/30 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:hover:border-muted/60"
+                  : "border-honey bg-cream/60 text-charcoal hover:bg-cream dark:border-honey/50 dark:bg-honey/15 dark:text-honey dark:hover:bg-honey/25"
               }`}
             >
-              <History className="h-3.5 w-3.5" />
-              {t("app.recentStudy")}
+              <Cpu className="h-3 w-3" />
+              <span>{t("app.modelManager")}</span>
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  downloadedAsrCount > 0
+                    ? "bg-mint shadow-[0_0_8px_rgba(90,223,159,0.75)]"
+                    : "bg-honey animate-pulse"
+                }`}
+              />
             </motion.button>
-            <AnimatedDropdown
-              open={recentOpen}
-              onClose={() => setRecentOpen(false)}
-              className="w-80"
+
+            <motion.button
+              whileTap={{ scale: 0.97 }}
+              onClick={() => setShowSettingsModal(true)}
+              title={t("app.settings")}
+              aria-label={t("app.settings")}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-charcoal/15 bg-white px-2 text-[11px] font-medium text-charcoal transition hover:border-mint hover:bg-mint/10 hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:hover:border-mint/70 dark:hover:bg-charcoal/80"
             >
-              {recentVideos.length === 0 ? (
-                <div className="px-3 py-4 text-center text-xs text-muted dark:text-white/55">
-                  {t("app.noRecentVideos")}
-                </div>
-              ) : (
-                <div className="max-h-72 space-y-1 overflow-y-auto">
-                  {recentVideos.map((v) => {
-                    const ext = extractFileExtension(v.file_name);
-                    const isMkvOrWarn = ext === "MKV" || ext === "AVI" || ext === "FLV";
-                    return (
-                      <div
-                        key={v.file_hash}
-                        className="group flex items-center gap-1 rounded-lg transition hover:bg-mint/15 dark:hover:bg-white/8"
-                      >
-                        <button
-                          onClick={() => void openVideoPath(v.file_path)}
-                          title={v.file_path}
-                          className="flex min-w-0 flex-1 flex-col px-3 py-2 text-left"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium text-charcoal dark:text-white">
-                              {v.file_name}
-                            </span>
-                            {ext && (
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                                  isMkvOrWarn
-                                    ? "bg-cream/90 text-charcoal ring-1 ring-honey/70 dark:bg-honey/15 dark:text-honey dark:ring-honey/40"
-                                    : "bg-charcoal/[0.07] text-muted dark:bg-charcoal dark:text-white/70"
-                                }`}
-                              >
-                                {ext}
-                              </span>
-                            )}
-                          </div>
-                          <span className="mt-0.5 text-[11px] text-muted dark:text-white/55">
-                            {t("app.progress", { time: formatTime(v.last_position_sec) })}
-                            {v.cached_models.length > 0 ? ` · ${t("app.cachedSubtitles")}` : ""}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => void handleDeleteRecentVideo(e, v.file_hash)}
-                          title={t("app.deleteRecentVideo")}
-                          aria-label={t("app.deleteRecentVideo")}
-                          className="mr-2 shrink-0 rounded-md p-1.5 text-muted opacity-0 transition hover:bg-crimson/15 hover:text-crimson group-hover:opacity-100 focus:opacity-100 dark:text-white/50 dark:hover:bg-crimson/20 dark:hover:text-softred"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </AnimatedDropdown>
+              <Settings className="h-3 w-3 text-mint" />
+              <span>{t("app.settings")}</span>
+            </motion.button>
+
+            <motion.button
+              whileTap={{ scale: 0.94 }}
+              onClick={() => setShowShortcutsModal(true)}
+              title={t("app.shortcuts")}
+              aria-label={t("app.shortcuts")}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-charcoal/15 bg-white text-muted transition hover:border-charcoal/30 hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/70 dark:hover:border-muted/60 dark:hover:text-white"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </motion.button>
           </div>
 
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            onClick={() => setShowModelModal(true)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-              downloadedAsrCount > 0
-                ? "border-charcoal/15 bg-white text-charcoal hover:border-charcoal/30 dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:hover:border-muted/60"
-                : "border-honey bg-cream/60 text-charcoal hover:bg-cream dark:border-honey/50 dark:bg-honey/15 dark:text-honey dark:hover:bg-honey/25"
-            }`}
-          >
-            <Cpu className="h-3.5 w-3.5" />
-            <span>{t("app.modelManager")}</span>
-            <span
-              className={`h-2 w-2 rounded-full ${
-                downloadedAsrCount > 0
-                  ? "bg-mint shadow-[0_0_8px_rgba(90,223,159,0.75)]"
-                  : "bg-honey animate-pulse"
-              }`}
-            />
-          </motion.button>
+          <div className="h-4 w-px bg-charcoal/12 dark:bg-muted/35" />
 
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            onClick={() => setShowSettingsModal(true)}
-            title={t("app.settings")}
-            aria-label={t("app.settings")}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-charcoal/15 bg-white px-2.5 py-1.5 text-xs font-medium text-charcoal transition hover:border-mint hover:bg-mint/10 hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white dark:hover:border-mint/70 dark:hover:bg-charcoal/80"
+          {/* Custom Window Controls (flush to top-right edge) */}
+          <div
+            data-tauri-drag-region="false"
+            className="flex h-9 items-center"
           >
-            <Settings className="h-3.5 w-3.5 text-mint" />
-            <span>{t("app.settings")}</span>
-          </motion.button>
-
-          <motion.button
-            whileTap={{ scale: 0.94 }}
-            onClick={() => setShowShortcutsModal(true)}
-            title={t("app.shortcuts")}
-            aria-label={t("app.shortcuts")}
-            className="rounded-lg border border-charcoal/15 bg-white p-1.5 text-muted transition hover:border-charcoal/30 hover:text-black dark:border-muted/35 dark:bg-charcoal/50 dark:text-white/70 dark:hover:border-muted/60 dark:hover:text-white"
-          >
-            <Keyboard className="h-4 w-4" />
-          </motion.button>
+            <button
+              type="button"
+              onClick={handleMinimizeWindow}
+              title={t("window.minimize")}
+              aria-label={t("window.minimize")}
+              className="flex h-9 w-10 items-center justify-center text-muted transition-colors hover:bg-charcoal/8 hover:text-black dark:text-white/75 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleMaximizeWindow}
+              title={isMaximized ? t("window.restore") : t("window.maximize")}
+              aria-label={isMaximized ? t("window.restore") : t("window.maximize")}
+              className="flex h-9 w-10 items-center justify-center text-muted transition-colors hover:bg-charcoal/8 hover:text-black dark:text-white/75 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              {isMaximized ? (
+                <Copy className="h-2.5 w-2.5 -scale-x-100" />
+              ) : (
+                <Square className="h-2.5 w-2.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleCloseWindow}
+              title={t("window.close")}
+              aria-label={t("window.close")}
+              className="flex h-9 w-10 items-center justify-center text-muted transition-colors hover:bg-crimson hover:text-white dark:text-white/75 dark:hover:bg-crimson dark:hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </header>
 

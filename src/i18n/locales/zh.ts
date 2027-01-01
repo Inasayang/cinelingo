@@ -15,6 +15,10 @@ export const zh = {
   "app.themeToLight": "切换到浅色模式",
   "app.themeToDark": "切换到深色模式",
   "app.languageSwitcherTitle": "切换界面语言",
+  "window.minimize": "最小化",
+  "window.maximize": "最大化",
+  "window.restore": "还原窗口",
+  "window.close": "关闭",
 
   // Keyboard shortcuts modal
   "shortcuts.title": "精听快捷键说明",

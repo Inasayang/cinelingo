@@ -17,6 +17,10 @@ export const ja: Record<TranslationKey, string> = {
   "app.themeToLight": "ライトモードに切り替え",
   "app.themeToDark": "ダークモードに切り替え",
   "app.languageSwitcherTitle": "表示言語を切り替え",
+  "window.minimize": "最小化",
+  "window.maximize": "最大化",
+  "window.restore": "元のサイズに戻す",
+  "window.close": "閉じる",
 
   // Keyboard shortcuts modal
   "shortcuts.title": "精聴ショートカット一覧",
