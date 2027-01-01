@@ -197,45 +197,108 @@ export const AnimatedDropdown: React.FC<AnimatedDropdownProps> = ({
   className = "",
   children,
 }) => {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+    openUp: boolean;
+  } | null>(null);
+
+  const updatePosition = useCallback(() => {
+    const parent = anchorRef.current?.parentElement;
+    if (!parent) return;
+    const rect = parent.getBoundingClientRect();
+    const margin = 8;
+    const gap = 6;
+
+    const measuredWidth = menuRef.current?.offsetWidth || 300;
+    const measuredHeight = menuRef.current?.offsetHeight || 220;
+
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUp = spaceBelow < Math.min(measuredHeight, 220) && spaceAbove > spaceBelow;
+
+    let left = align === "right" ? rect.right - measuredWidth : rect.left;
+    if (left + measuredWidth > window.innerWidth - margin) {
+      left = window.innerWidth - margin - measuredWidth;
+    }
+    if (left < margin) {
+      left = margin;
+    }
+
+    const maxHeight = Math.max(120, Math.min(window.innerHeight - margin * 2, (openUp ? spaceAbove : spaceBelow) - gap));
+    const top = openUp ? rect.top - gap : rect.bottom + gap;
+    setCoords({ top, left, maxHeight, openUp });
+  }, [align]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const raf = window.requestAnimationFrame(updatePosition);
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
+    const onResizeOrScroll = () => updatePosition();
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
-      if (ref.current && target && !ref.current.parentElement?.contains(target)) {
-        onClose();
-      }
+      if (!target) return;
+      if (anchorRef.current?.parentElement?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[role=listbox]")) return;
+      onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
+    window.addEventListener("resize", onResizeOrScroll);
+    window.addEventListener("scroll", onResizeOrScroll, true);
     document.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      window.removeEventListener("resize", onResizeOrScroll);
+      window.removeEventListener("scroll", onResizeOrScroll, true);
       document.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, updatePosition]);
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          ref={ref}
-          initial={{ opacity: 0, scale: 0.95, y: -4 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: -4 }}
-          transition={TRANSITION_DROPDOWN}
-          style={{ transformOrigin: align === "right" ? "top right" : "top left" }}
-          className={`liquid-glass-modal absolute ${
-            align === "right" ? "right-0" : "left-0"
-          } z-40 mt-1.5 rounded-xl border border-charcoal/15 p-1.5 dark:border-muted/35 ${className}`}
-        >
-          {children}
-        </motion.div>
-      )}
-    </AnimatePresence>
+    <>
+      <span ref={anchorRef} aria-hidden="true" className="hidden" />
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {open && coords && (
+              <motion.div
+                ref={menuRef}
+                initial={{ opacity: 0, scale: 0.96, y: coords.openUp ? 4 : -4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97, y: coords.openUp ? 4 : -4 }}
+                transition={TRANSITION_DROPDOWN}
+                style={{
+                  position: "fixed",
+                  top: coords.openUp ? undefined : coords.top,
+                  bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
+                  left: coords.left,
+                  maxWidth: "calc(100vw - 16px)",
+                  maxHeight: coords.maxHeight,
+                  transformOrigin: coords.openUp
+                    ? align === "right" ? "bottom right" : "bottom left"
+                    : align === "right" ? "top right" : "top left",
+                }}
+                className={`liquid-glass-modal z-[70] overflow-y-auto rounded-xl border border-charcoal/15 p-1.5 dark:border-muted/35 ${className}`}
+              >
+                {children}
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
+    </>
   );
 };
 

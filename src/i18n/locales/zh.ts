@@ -335,6 +335,8 @@ export const zh = {
   "settings.themeDark": "深色模式",
   "settings.themeLight": "浅色模式",
   "settings.languageLabel": "界面语言",
+  "settings.minimizeToTrayLabel": "最小化到系统托盘",
+  "settings.minimizeToTrayDesc": "开启后，点击最小化按钮或从任务栏最小化时窗口会隐藏到右下角托盘图标，左键点击托盘可恢复。",
   "settings.fontLabel": "显示字体",
   "settings.fontDefault": "系统默认字体",
   "settings.fontSearchPlaceholder": "搜索电脑已安装的字体...",

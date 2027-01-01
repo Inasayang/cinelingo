@@ -59,6 +59,7 @@ pub struct AppState {
     pub audio_cache: Arc<AudioCacheManager>,
     pub asr: Arc<AsrManager>,
     pub furigana: Arc<FuriganaEngine>,
+    pub minimize_to_tray: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1356,6 +1357,23 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn get_minimize_to_tray(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.minimize_to_tray.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[tauri::command]
+pub fn set_minimize_to_tray(enabled: bool, state: State<'_, AppState>) -> Result<bool, String> {
+    state
+        .db
+        .set_setting("minimize_to_tray", if enabled { "true" } else { "false" })
+        .map_err(|e| e.to_string())?;
+    state
+        .minimize_to_tray
+        .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    Ok(enabled)
 }
 
 #[tauri::command]

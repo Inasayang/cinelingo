@@ -54,6 +54,7 @@ export const App: React.FC = () => {
   const setSelectedModelId = useAppStore((s) => s.setSelectedModelId);
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
+  const setMinimizeToTray = useAppStore((s) => s.setMinimizeToTray);
   const setShowModelModal = useAppStore((s) => s.setShowModelModal);
   const setShowShortcutsModal = useAppStore((s) => s.setShowShortcutsModal);
   const setShowSettingsModal = useAppStore((s) => s.setShowSettingsModal);
@@ -78,15 +79,17 @@ export const App: React.FC = () => {
 
   const loadInitialData = useCallback(async () => {
     try {
-      const [overview, recents, gpuLimit, audioCacheInfo] = await Promise.all([
+      const [overview, recents, gpuLimit, audioCacheInfo, minimizeToTray] = await Promise.all([
         api.listModels(),
         api.getRecentVideos(),
         api.getAsrGpuLoadLimit().catch(() => 100),
         api.getAudioCacheDirInfo().catch(() => null),
+        api.getMinimizeToTray().catch(() => false),
       ]);
       setModelsOverview(overview);
       setRecentVideos(recents);
       setGpuLoadLimitPercent(gpuLimit);
+      setMinimizeToTray(minimizeToTray);
       if (audioCacheInfo) {
         setAudioCacheDirInfo(audioCacheInfo);
       }
@@ -102,6 +105,7 @@ export const App: React.FC = () => {
   }, [
     setAudioCacheDirInfo,
     setGpuLoadLimitPercent,
+    setMinimizeToTray,
     setModelsOverview,
     setRecentVideos,
     setSelectedModelId,
@@ -215,7 +219,12 @@ export const App: React.FC = () => {
   }, []);
 
   const handleMinimizeWindow = useCallback(() => {
-    void getCurrentWindow().minimize().catch(() => {});
+    const win = getCurrentWindow();
+    if (useAppStore.getState().minimizeToTray) {
+      void win.hide().catch(() => {});
+    } else {
+      void win.minimize().catch(() => {});
+    }
   }, []);
 
   const handleToggleMaximizeWindow = useCallback(() => {

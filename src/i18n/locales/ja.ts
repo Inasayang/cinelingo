@@ -355,6 +355,8 @@ export const ja: Record<TranslationKey, string> = {
   "settings.themeDark": "ダーク",
   "settings.themeLight": "ライト",
   "settings.languageLabel": "表示言語",
+  "settings.minimizeToTrayLabel": "システムトレイに最小化",
+  "settings.minimizeToTrayDesc": "有効にすると、最小化時にタスクバーではなく通知領域のトレイアイコンへ格納されます。左クリックで復元できます。",
   "settings.fontLabel": "表示フォント",
   "settings.fontDefault": "システム既定フォント",
   "settings.fontSearchPlaceholder": "インストール済みフォントを検索...",

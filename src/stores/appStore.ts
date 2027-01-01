@@ -310,6 +310,7 @@ interface AppStoreState {
   llmBaseUrl: string;
   llmModel: string;
   llmApiKey: string;
+  minimizeToTray: boolean;
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -379,6 +380,7 @@ interface AppStoreState {
   setLlmBaseUrl: (url: string) => void;
   setLlmModel: (model: string) => void;
   setLlmApiKey: (key: string) => void;
+  setMinimizeToTray: (enabled: boolean) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -473,6 +475,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   llmBaseUrl: readStorageString(LLM_BASE_URL_STORAGE_KEY, "http://localhost:11434/v1"),
   llmModel: readStorageString(LLM_MODEL_STORAGE_KEY, "qwen2.5:7b"),
   llmApiKey: readStorageString(LLM_API_KEY_STORAGE_KEY, ""),
+  minimizeToTray: false,
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -738,6 +741,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
     }
     set({ llmApiKey });
   },
+  setMinimizeToTray: (minimizeToTray) => set({ minimizeToTray }),
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>
     set((s) => {

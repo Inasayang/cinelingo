@@ -352,6 +352,8 @@ export const en: Record<TranslationKey, string> = {
   "settings.themeDark": "Dark",
   "settings.themeLight": "Light",
   "settings.languageLabel": "Interface Language",
+  "settings.minimizeToTrayLabel": "Minimize to System Tray",
+  "settings.minimizeToTrayDesc": "When enabled, minimizing hides the window to the system tray instead of the taskbar. Left-click the tray icon to restore.",
   "settings.fontLabel": "Display Font",
   "settings.fontDefault": "System Default",
   "settings.fontSearchPlaceholder": "Search installed fonts...",

@@ -90,6 +90,8 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   const setDecodedAudio = useAppStore((s) => s.setDecodedAudio);
 
   const gpuLoadLimitPercent = useAppStore((s) => s.gpuLoadLimitPercent);
+  const minimizeToTray = useAppStore((s) => s.minimizeToTray);
+  const setMinimizeToTray = useAppStore((s) => s.setMinimizeToTray);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
 
   const [systemFonts, setSystemFonts] = useState<string[] | null>(
@@ -534,6 +536,41 @@ const SettingsModalContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                 />
               </div>
             </div>
+
+            {/* Minimize to System Tray */}
+            <SpotlightCard className="flex items-center justify-between gap-4 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs font-medium text-charcoal dark:text-white">
+                  {t("settings.minimizeToTrayLabel")}
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted dark:text-white/55">
+                  {t("settings.minimizeToTrayDesc")}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={minimizeToTray}
+                onClick={() => {
+                  const next = !minimizeToTray;
+                  setMinimizeToTray(next);
+                  void api.setMinimizeToTray(next).catch(() => {
+                    setMinimizeToTray(!next);
+                  });
+                }}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                  minimizeToTray
+                    ? "border-mint bg-mint"
+                    : "border-charcoal/20 bg-charcoal/15 dark:border-muted/40 dark:bg-charcoal"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                    minimizeToTray ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </SpotlightCard>
 
             {/* Display Font Picker */}
             <SpotlightCard className="space-y-2.5 rounded-xl border border-charcoal/15 bg-charcoal/[0.02] p-3.5 dark:border-muted/30 dark:bg-black/45">

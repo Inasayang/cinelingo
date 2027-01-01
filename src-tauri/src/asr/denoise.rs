@@ -33,7 +33,6 @@ struct GtcrnMetadata {
 }
 
 pub struct GtcrnDenoiser {
-    model_path: PathBuf,
     session: Session,
     meta: GtcrnMetadata,
     window: Vec<f32>,
@@ -122,7 +121,6 @@ impl GtcrnDenoiser {
         );
 
         Ok(Self {
-            model_path: model_path.to_path_buf(),
             session,
             meta,
             window,

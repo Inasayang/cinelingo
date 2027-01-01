@@ -33,7 +33,6 @@ struct MdxMetadata {
 }
 
 pub struct MdxNetSeparator {
-    model_path: PathBuf,
     session: Session,
     meta: MdxMetadata,
     window: Vec<f32>,
@@ -192,7 +191,6 @@ impl MdxNetSeparator {
         );
 
         Ok(Self {
-            model_path: model_path.to_path_buf(),
             session,
             meta,
             window,

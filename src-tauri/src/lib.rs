@@ -11,8 +11,15 @@ use db::Database;
 use media::{audio_cache::AudioCacheManager, range_server::start_media_server};
 use models::{ModelDownloader, ModelRegistry};
 use nlp::furigana::FuriganaEngine;
-use std::sync::Arc;
-use tauri::Manager;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, WindowEvent,
+};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -50,6 +57,13 @@ pub fn run() {
                 .unwrap_or(100);
             let asr = Arc::new(AsrManager::new_with_gpu_load_limit(saved_gpu_load_limit));
             let furigana = Arc::new(FuriganaEngine::new());
+            let saved_minimize_to_tray = db
+                .get_setting("minimize_to_tray")
+                .ok()
+                .flatten()
+                .map(|v| v == "true")
+                .unwrap_or(false);
+            let minimize_to_tray = Arc::new(AtomicBool::new(saved_minimize_to_tray));
 
             let media_server = tauri::async_runtime::block_on(start_media_server())?;
 
@@ -61,9 +75,66 @@ pub fn run() {
                 audio_cache,
                 asr,
                 furigana,
+                minimize_to_tray,
             });
 
+            // Build system tray icon (left-click restores window; right-click menu Show/Quit)
+            let show_item = MenuItem::with_id(app, "show", "显示 CineLingo", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .tooltip("CineLingo")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::Resized(_) = event {
+                let state = window.state::<AppState>();
+                if state.minimize_to_tray.load(Ordering::Relaxed)
+                    && window.is_minimized().unwrap_or(false)
+                {
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_media_file,
@@ -116,6 +187,8 @@ pub fn run() {
             commands::check_app_update,
             commands::open_external_url,
             commands::proofread_transcript_llm,
+            commands::get_minimize_to_tray,
+            commands::set_minimize_to_tray,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CineLingo");

@@ -295,6 +295,11 @@ export const api = {
 
   proofreadTranscriptLlm: (request: ProofreadRequest) =>
     invoke<ProofreadPatch[]>("proofread_transcript_llm", { request }),
+
+  getMinimizeToTray: () => invoke<boolean>("get_minimize_to_tray"),
+
+  setMinimizeToTray: (enabled: boolean) =>
+    invoke<boolean>("set_minimize_to_tray", { enabled }),
 };
 
 export const events = {

@@ -1307,6 +1307,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
               </button>
               <AnimatedDropdown
                 open={hotwordsOpen}
+                align="left"
                 onClose={() => setHotwordsOpen(false)}
                 className="w-72 p-2.5"
               >
@@ -1373,6 +1374,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
                 </button>
                 <AnimatedDropdown
                   open={denoiseOpen}
+                align="left"
                   onClose={() => setDenoiseOpen(false)}
                   className="w-72 p-2.5"
                 >
@@ -1469,6 +1471,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
                 </button>
                 <AnimatedDropdown
                   open={vocalSepOpen}
+                align="left"
                   onClose={() => setVocalSepOpen(false)}
                   className="w-72 p-2.5"
                 >
@@ -1565,6 +1568,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
                 </button>
                 <AnimatedDropdown
                   open={diarizationOpen}
+                align="left"
                   onClose={() => setDiarizationOpen(false)}
                   className="w-72 p-2.5"
                 >
@@ -1649,6 +1653,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
             </button>
             <AnimatedDropdown
               open={proofreadOpen}
+                align="left"
               onClose={() => setProofreadOpen(false)}
               className="w-80 p-3"
             >
