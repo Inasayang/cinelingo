@@ -255,6 +255,14 @@ export function applyFontToDom(fontFamily: string): void {
   }
 }
 
+export interface ToastItem {
+  id: number;
+  title: string;
+  message?: string;
+  variant?: "success" | "info" | "error";
+  durationMs?: number;
+}
+let nextToastId = 1;
 interface AppStoreState {
   // Appearance & i18n
   theme: ThemeMode;
@@ -311,6 +319,7 @@ interface AppStoreState {
   llmModel: string;
   llmApiKey: string;
   minimizeToTray: boolean;
+  toasts: ToastItem[];
   gpuLoadLimitPercent: number;
   segments: TranscriptSegment[];
   activeTaskId: string | null;
@@ -381,6 +390,8 @@ interface AppStoreState {
   setLlmModel: (model: string) => void;
   setLlmApiKey: (key: string) => void;
   setMinimizeToTray: (enabled: boolean) => void;
+  pushToast: (toast: Omit<ToastItem, "id">) => void;
+  dismissToast: (id: number) => void;
   setGpuLoadLimitPercent: (percent: number) => void;
   setSegments: (segments: TranscriptSegment[]) => void;
   appendSegment: (segment: TranscriptSegment) => void;
@@ -476,6 +487,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   llmModel: readStorageString(LLM_MODEL_STORAGE_KEY, "qwen2.5:7b"),
   llmApiKey: readStorageString(LLM_API_KEY_STORAGE_KEY, ""),
   minimizeToTray: false,
+  toasts: [],
   gpuLoadLimitPercent: 100,
   segments: [],
   activeTaskId: null,
@@ -742,6 +754,14 @@ export const useAppStore = create<AppStoreState>((set) => ({
     set({ llmApiKey });
   },
   setMinimizeToTray: (minimizeToTray) => set({ minimizeToTray }),
+  pushToast: (toast) => {
+    const id = nextToastId++;
+    set((st) => ({ toasts: [...st.toasts.slice(-3), { ...toast, id }] }));
+    if (typeof document !== "undefined" && document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try { new Notification(toast.title, { body: toast.message ?? "" }); } catch {}
+    }
+  },
+  dismissToast: (id) => set((st) => ({ toasts: st.toasts.filter((t) => t.id !== id) })),
   setGpuLoadLimitPercent: (gpuLoadLimitPercent) => set({ gpuLoadLimitPercent }),
   setSegments: (segments) =>
     set((s) => {

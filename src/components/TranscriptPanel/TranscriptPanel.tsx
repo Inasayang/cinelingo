@@ -155,6 +155,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
   const patchFuriganaForSegment = useAppStore((s) => s.patchFuriganaForSegment);
   const setFuriganaStatus = useAppStore((s) => s.setFuriganaStatus);
   const setShowModelModal = useAppStore((s) => s.setShowModelModal);
+  const pushToast = useAppStore((s) => s.pushToast);
 
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
@@ -780,7 +781,9 @@ export const TranscriptPanel: React.FC = React.memo(() => {
       });
 
       if (patches.length === 0) {
-        setProofreadStatus(t("transcript.proofreadNoChanges"));
+        const msg = t("transcript.proofreadNoChanges");
+        setProofreadStatus(msg);
+        pushToast({ title: t("toast.proofreadDoneTitle"), message: msg, variant: "info" });
       } else {
         for (const p of patches) {
           const orig = segments.find((s) => s.segment_index === p.segment_index);
@@ -800,7 +803,9 @@ export const TranscriptPanel: React.FC = React.memo(() => {
               .catch(() => {});
           }
         }
-        setProofreadStatus(t("transcript.proofreadDone", { count: patches.length }));
+        const msg = t("transcript.proofreadDone", { count: patches.length });
+        setProofreadStatus(msg);
+        pushToast({ title: t("toast.proofreadDoneTitle"), message: msg, variant: "success" });
       }
     } catch (err) {
       setProofreadError(String(err));
@@ -964,6 +969,7 @@ export const TranscriptPanel: React.FC = React.memo(() => {
     });
     if (!savePath) return;
     await api.exportTranscript(savePath, format, media.file_name, segments);
+    pushToast({ title: t("toast.exportDoneTitle"), message: t("toast.exportDoneBody", { format: format.toUpperCase() }), variant: "success" });
   };
 
   return (

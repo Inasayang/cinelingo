@@ -21,6 +21,7 @@ import { SettingsModal } from "./components/Settings/SettingsModal";
 import { TranscriptPanel } from "./components/TranscriptPanel/TranscriptPanel";
 import { AnimatedDropdown } from "./components/ui/AnimatedPrimitives";
 import { LiquidGlassDefs, LiquidGlassSurface } from "./components/ui/LiquidGlass";
+import { ToastHost } from "./components/ui/ToastHost";
 import { BorderBeam } from "./components/ui/MagicEffects";
 import { VideoPlayer } from "./components/VideoPlayer/VideoPlayer";
 import { useI18n } from "./i18n";
@@ -55,6 +56,7 @@ export const App: React.FC = () => {
   const setSelectedLanguage = useAppStore((s) => s.setSelectedLanguage);
   const setGpuLoadLimitPercent = useAppStore((s) => s.setGpuLoadLimitPercent);
   const setMinimizeToTray = useAppStore((s) => s.setMinimizeToTray);
+  const pushToast = useAppStore((s) => s.pushToast);
   const setShowModelModal = useAppStore((s) => s.setShowModelModal);
   const setShowShortcutsModal = useAppStore((s) => s.setShowShortcutsModal);
   const setShowSettingsModal = useAppStore((s) => s.setShowSettingsModal);
@@ -301,6 +303,7 @@ export const App: React.FC = () => {
       events.onAsrDone((ev) => {
         flushPendingSegments();
         completeAsrTask(ev.task_id, ev.elapsed_sec, ev.from_cache);
+        if (!ev.from_cache) { pushToast({ title: t("toast.asrDoneTitle"), message: t("toast.asrDoneBody", { sec: ev.elapsed_sec.toFixed(1) }), variant: "success" }); }
         void api.getRecentVideos().then(setRecentVideos).catch(() => {});
         const currentHash = useAppStore.getState().media?.file_hash;
         if (currentHash) {
@@ -318,15 +321,18 @@ export const App: React.FC = () => {
         pendingSegments = [];
         pendingTaskId = null;
         failAsrTask(ev.task_id, ev.message);
+        pushToast({ title: t("toast.asrErrorTitle"), message: ev.message, variant: "error" });
       }),
       events.onAudioDecodeStatus((ev) => {
         updateDecodeStatus(ev.task_id, ev.stage, ev.message, ev.progress);
       }),
       events.onAudioDecodeDone((ev) => {
         completeDecodeTask(ev.file_hash, ev.info);
+        pushToast({ title: t("toast.decodeDoneTitle"), message: t("toast.decodeDoneBody"), variant: "success" });
       }),
       events.onAudioDecodeError((ev) => {
         failDecodeTask(ev.task_id, ev.message);
+        pushToast({ title: t("toast.decodeErrorTitle"), message: ev.message, variant: "error" });
       }),
       events.onModelDownloadProgress((ev) => {
         if (ev.status === "done" || ev.status === "cancelled" || ev.status === "error") {
@@ -334,6 +340,10 @@ export const App: React.FC = () => {
           updateDownloadProgress(ev);
           if (ev.status === "done") {
             void api.listModels().then(setModelsOverview).catch(() => {});
+            const modelName = useAppStore.getState().modelsOverview?.models.find((m) => m.id === ev.model_id)?.name ?? ev.model_id;
+            pushToast({ title: t("toast.modelDoneTitle"), message: t("toast.modelDoneBody", { model: modelName }), variant: "success" });
+          } else if (ev.status === "error") {
+            pushToast({ title: t("toast.modelErrorTitle"), message: ev.error ?? ev.model_id, variant: "error" });
           }
           return;
         }
@@ -715,6 +725,7 @@ export const App: React.FC = () => {
       <ModelManagerModal />
       <SettingsModal />
       <ShortcutsModal />
+      <ToastHost />
     </div>
     </MotionConfig>
   );
